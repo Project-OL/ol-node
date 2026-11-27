@@ -29,6 +29,8 @@ vi.mock('../../src/lib/epay/epay-gateway.client', async () => {
     EpayUnavailableError: actual.EpayUnavailableError,
     EPAY_CODE: actual.EPAY_CODE,
     epayCodeOf: actual.epayCodeOf,
+    epayTxidOf: actual.epayTxidOf,
+    EPAY_STATUS_EXCEPTION: actual.EPAY_STATUS_EXCEPTION,
     isEpayConfigured: () => true,
     epayGateway: { queryPayin: (...a: unknown[]) => queryPayin(...a) },
   }
@@ -193,7 +195,11 @@ describe('epayPayinService.settlePayin', () => {
     })
     queryPayin.mockResolvedValue({ status: '7', amount: '100', currency: 'USD' })
     expect(await epayPayinService.settlePayin(CT, 'callback')).toBe('CREDITED')
-    expect(creditTrading).toHaveBeenCalledWith('ct-1', expect.objectContaining({ epayStatus: '7' }))
+    expect(creditTrading).toHaveBeenCalledWith(
+      'ct-1',
+      expect.objectContaining({ epayStatus: '7' }),
+      expect.objectContaining({ txid: null }),
+    )
     expect(creditPersonal).not.toHaveBeenCalled()
   })
 

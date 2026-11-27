@@ -29,7 +29,7 @@ export { maskAccountNumber, maskEmail, maskPaymentMethodForDisplay }
  * `minWithdrawalUsd`: EPAY's own minimum, or the payroll minimum for BANK (additive field).
  */
 function railFieldsForType(
-  methodType: MethodType,
+  methodType: Exclude<MethodType, 'USDT'>,
   rails: PayoutRailPublicDto,
   isAgent: boolean,
   bankMinWithdrawalUsd: number,

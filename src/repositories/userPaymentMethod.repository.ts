@@ -2,7 +2,7 @@ import type { Prisma } from '@prisma/client'
 import { prisma, prismaRead } from '../config/database'
 import type { BankFieldValues } from '../utils/bank-field-rules'
 
-export type MethodType = 'EPAY' | 'BANK'
+export type MethodType = 'EPAY' | 'BANK' | 'USDT'
 
 export const userPaymentMethodRepository = {
   async upsert(

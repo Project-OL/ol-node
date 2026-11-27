@@ -1,5 +1,6 @@
 import { prisma } from '../config/database'
 import { WalletCurrencyType, Prisma } from '@prisma/client'
+import { isUniqueViolation } from '../utils/txRetry'
 
 export const walletRepository = {
   async getOrCreate(
@@ -7,11 +8,23 @@ export const walletRepository = {
     currencyType: WalletCurrencyType,
     db: Prisma.TransactionClient | typeof prisma = prisma,
   ) {
-    return db.wallet.upsert({
-      where: { userId_currencyType: { userId, currencyType } },
-      create: { userId, currencyType },
-      update: {},
-    })
+    try {
+      return await db.wallet.upsert({
+        where: { userId_currencyType: { userId, currencyType } },
+        create: { userId, currencyType },
+        update: {},
+      })
+    } catch (err) {
+      // Prisma emulates this upsert (compound unique key): two first-time callers can race and
+      // the loser gets P2002 although the wallet now exists. Read it back. (Inside a caller's
+      // transaction the read fails too, as before: that transaction is retried by its caller.)
+      if (isUniqueViolation(err)) {
+        return db.wallet.findUniqueOrThrow({
+          where: { userId_currencyType: { userId, currencyType } },
+        })
+      }
+      throw err
+    }
   },
 
   async lockForUpdate(tx: Prisma.TransactionClient, walletId: string) {

@@ -25,6 +25,10 @@ const topupSchema = z
     returnUrl: z.string().url().optional(),
     /** Optional client retry token; same key replays the original order instead of creating another. */
     idempotencyKey: z.string().min(8).max(128).optional(),
+    /** USD (default) = Epay-balance cashier; USDT = crypto deposit (needs `network`). */
+    payCurrency: z.enum(['USD', 'USDT']).optional(),
+    /** USDT network, e.g. TRC20 / ERC20 (see GET /coin-trading/topup/usdt-networks). */
+    network: z.string().min(2).max(16).optional(),
   })
   .refine((b) => b.packageId != null || b.amountUsd != null, {
     message: 'packageId or amountUsd required',
@@ -118,10 +122,21 @@ export default async function coinTradingRoutes(app: FastifyInstance) {
         amountUsd: body.amountUsd,
         currency: body.currency,
         idempotencyKey: body.idempotencyKey,
+        payCurrency: body.payCurrency,
+        network: body.network,
       })
       return reply.status(201).send(result)
     },
   )
+
+  /** Which USDT networks agents may pay with (empty while USDT is off). */
+  app.get('/topup/usdt-networks', { preHandler: [authenticate] }, async (_request, reply) => {
+    const { enabledUsdtNetworks, isUsdtEnabled } = await import('../../lib/epay/epay-usdt')
+    return reply.send({
+      enabled: isUsdtEnabled(),
+      networks: isUsdtEnabled() ? enabledUsdtNetworks() : [],
+    })
+  })
 
   app.get(
     '/topup/orders',
