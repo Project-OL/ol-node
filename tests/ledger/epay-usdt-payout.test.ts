@@ -120,7 +120,9 @@ beforeEach(async () => {
     amount: p.amount,
     fee: '1',
   }))
-  confirmPayout.mockImplementation(async (no: string) => ({ merchantOrderNo: no, status: '1' }))
+  // Confirm answers are not trusted (unverifiable sign): the outcome comes from the query.
+  confirmPayout.mockResolvedValue(undefined)
+  queryPayout.mockImplementation(async (no: string) => ({ merchantOrderNo: no, status: '1' }))
   getBalance.mockImplementation(async (cur: string) => ({ currency: cur, balance: '1000000' }))
   await prisma.withdrawal.updateMany({
     where: { status: 'PENDING_PLATFORM' },
@@ -193,7 +195,7 @@ describe('USDT withdrawals (real Postgres)', () => {
     const r = await epayPayoutService.payWithdrawalViaEpay('admin-1', withdrawalId)
     expect(r.status).toBe('SUBMITTED')
     expect(createCryptoPayout).toHaveBeenCalledWith(
-      expect.objectContaining({ chainType: 'USDT-TRC20', address: TRON }),
+      expect.objectContaining({ chainType: 'USDT-TRC20', address: TRON, country: 'IN' }),
     )
     expect(confirmPayout).toHaveBeenCalledTimes(1)
     const row = await prisma.epayPayoutOrder.findFirstOrThrow({ where: { withdrawalId } })
@@ -217,7 +219,7 @@ describe('USDT withdrawals (real Postgres)', () => {
 
     // Epay still has it frozen (9): reconcile confirms; this time it lands.
     queryPayout.mockResolvedValueOnce({ merchantOrderNo: row.merchantOrderNo, status: '9' })
-    confirmPayout.mockResolvedValueOnce({ merchantOrderNo: row.merchantOrderNo, status: '7' })
+    queryPayout.mockResolvedValueOnce({ merchantOrderNo: row.merchantOrderNo, status: '7' })
     expect(await epayPayoutService.settlePayout(row.merchantOrderNo, 'reconcile')).toBe('SUCCESS')
     expect(createCryptoPayout).toHaveBeenCalledTimes(1)
     expect(confirmPayout).toHaveBeenCalledTimes(2)

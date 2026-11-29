@@ -191,7 +191,15 @@ async function call<T>(
   path: string,
   param: EpaySignParams,
   kind: EpayKeyKind,
-  opts: { retries: number },
+  opts: {
+    retries: number
+    /**
+     * Do not verify the response signature. ONLY for calls whose answer we never act on: the
+     * caller must read the outcome from a signed query instead (USDT confirm: its response is
+     * signed in a way that matches no variant, sandbox 2026-11-29).
+     */
+    unsignedResponse?: boolean
+  },
 ): Promise<T> {
   assertConfigured()
   if (epayCircuitBreaker.shouldSkip()) {
@@ -227,6 +235,7 @@ async function call<T>(
       // requests (verified in the sandbox 2026-11-23). A mismatch means we can't trust what we
       // read, so treat it like a lost reply: callers query before acting on money.
       if (
+        !opts.unsignedResponse &&
         envelope.sign &&
         envelope.data &&
         typeof envelope.data === 'object' &&
@@ -430,7 +439,8 @@ export const epayGateway = {
         receiverInfo: {
           chainType: input.chainType,
           address: input.address,
-          country: input.country,
+          // Required (sandbox 2026-11-29: missing → 1004); ISO-3166 alpha-2 ("IN"; "IND" is refused).
+          country: (input.country ?? 'IN').toUpperCase().slice(0, 2),
         },
       },
       'PAYOUT',
@@ -438,10 +448,15 @@ export const epayGateway = {
     )
   },
 
-  /** Release a status-9 (frozen) payout to the chain. Safe to repeat: Epay refuses a 2nd. */
-  async confirmPayout(merchantOrderNo: string): Promise<EpayOrderData> {
-    return call<EpayOrderData>('/payoutApi/confirmTransaction', { merchantOrderNo }, 'PAYOUT', {
+  /**
+   * Release a status-9 (frozen) payout to the chain. Resolves when Epay ACCEPTED the confirm
+   * (code 1); the returned data is NOT trusted (its signature cannot be verified), so the caller
+   * reads the outcome from `queryPayout`. Epay refuses a second confirm (10001).
+   */
+  async confirmPayout(merchantOrderNo: string): Promise<void> {
+    await call<unknown>('/payoutApi/confirmTransaction', { merchantOrderNo }, 'PAYOUT', {
       retries: 0,
+      unsignedResponse: true,
     })
   },
 
