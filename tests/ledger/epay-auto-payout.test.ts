@@ -238,6 +238,22 @@ describe('automatic Epay payouts (real Postgres)', () => {
     expect(await statusOf(c.w.id)).toBe('PENDING_PLATFORM')
   })
 
+  it('a withdrawal Epay refused (e.g. wrong Epay email) is not retried every minute', async () => {
+    const a = await queued(1000)
+    const { EpayRejectedError } = await import('../../src/lib/epay/epay-gateway.client')
+    createEpayTransfer.mockRejectedValueOnce(
+      new EpayRejectedError('/payoutApi/createEpayTransaction', 1007, "The user doesn't exist"),
+    )
+    const r1 = await epayAutoPayoutService.runOnce()
+    expect(r1.paid).toEqual([expect.objectContaining({ withdrawalId: a.w.id, status: 'FAILED' })])
+    const r2 = await epayAutoPayoutService.runOnce()
+    expect(r2.paid).toEqual([])
+    expect(r2.skipped).toEqual([
+      expect.objectContaining({ withdrawalId: a.w.id, reason: 'EARLIER_ATTEMPT_REFUSED' }),
+    ])
+    expect(createEpayTransfer).toHaveBeenCalledTimes(1)
+  })
+
   it('two overlapping runs pay each withdrawal once', async () => {
     const ws = await Promise.all([queued(1000), queued(1000), queued(1000)])
     await Promise.all([epayAutoPayoutService.runOnce(), epayAutoPayoutService.runOnce()])

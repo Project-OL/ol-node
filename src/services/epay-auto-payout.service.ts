@@ -38,6 +38,7 @@ export type AutoPayoutSkip =
   | 'USER_DAILY_CAP'
   | 'EMAIL_RECENTLY_CHANGED'
   | 'USDT_ADDRESS_RECENTLY_CHANGED'
+  | 'EARLIER_ATTEMPT_REFUSED'
   | 'ACCOUNT_NOT_ACTIVE'
   | 'POINTS_FROZEN'
   | 'SUSPECT_LIST'
@@ -202,6 +203,21 @@ export const epayAutoPayoutService = {
         })
       : []
     const busyIds = new Set(busy.map((b) => b.withdrawalId))
+    // A withdrawal whose earlier attempt Epay refused for a reason other than our low balance
+    // (wrong / unverified Epay email 1007 / 1008 / 1033, bad address, a USDT order that lapsed)
+    // is NOT retried automatically: a retry every minute would only repeat the refusal. An
+    // admin looks at it (it shows in the run summary; manual "Pay via Epay" still works).
+    const failedBefore = queued.length
+      ? await prismaRead.epayPayoutOrder.findMany({
+          where: {
+            withdrawalId: { in: queued.map((q) => q.id) },
+            status: 'FAILED',
+            NOT: { failureReason: 'INSUFFICIENT_MERCHANT_BALANCE' },
+          },
+          select: { withdrawalId: true },
+        })
+      : []
+    const failedIds = new Set(failedBefore.map((f) => f.withdrawalId))
     const candidates = queued.filter((q) => !busyIds.has(q.id)).slice(0, AUTO_PAYOUT_BATCH)
     if (candidates.length === 0) return finish()
 
@@ -275,6 +291,10 @@ export const epayAutoPayoutService = {
       // (oldest-first within the currency); the other currency carries on.
       if (blocked.has(currency)) continue
 
+      if (failedIds.has(c.id)) {
+        skip('EARLIER_ATTEMPT_REFUSED')
+        continue
+      }
       if (amount.gt(cfg.maxSinglePayoutUsd)) {
         skip('ABOVE_SINGLE_LIMIT')
         continue

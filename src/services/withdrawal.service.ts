@@ -641,6 +641,13 @@ export const withdrawalService = {
 
     const methodType = method.methodType === 'BANK' ? 'BANK' : 'EPAY'
     await withdrawalPayoutRailConfigService.assertRailEnabled(methodType, userId)
+    // A USDT wallet bound while USDT was on must not be usable after USDT is switched off.
+    if (method.methodType === 'USDT') {
+      const { isUsdtEnabled } = await import('../lib/epay/epay-usdt')
+      if (!isUsdtEnabled()) {
+        throw new AppError(403, 'USDT withdrawals are not available right now', 'USDT_DISABLED')
+      }
+    }
 
     // Multiple open withdrawals are allowed (v2). Spending is capped by the
     // host's AVAILABLE points (totalPoints − unconfirmedPoints), enforced under
