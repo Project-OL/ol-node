@@ -2,7 +2,7 @@ import { Prisma } from '@prisma/client'
 import { prisma, prismaRead } from '../config/database'
 import { redisClient } from '../config/redis'
 import { AppError } from '../middlewares/errorHandler'
-import { epayGateway } from '../lib/epay/epay-gateway.client'
+import { EpayRejectedError, epayGateway } from '../lib/epay/epay-gateway.client'
 import { rootLogger } from '../utils/rootLogger'
 import { EPAY_PAYOUT_LIVE_STATUSES } from './withdrawal.service'
 import { paymentAttentionService } from './payment-attention.service'
@@ -238,20 +238,28 @@ export const epayAutoPayoutService = {
 
     // Two separate merchant balances (business rule 2026-11-27): USD pays Epay-email payouts,
     // USDT pays USDT-wallet payouts. Each is read once, lazily, and tracked locally.
-    const balances = new Map<PayoutCurrency, Prisma.Decimal | null>()
+    const balances = new Map<PayoutCurrency, Prisma.Decimal | null | 'UNCHECKED'>()
     const blocked = new Set<PayoutCurrency>()
-    const balanceOf = async (cur: PayoutCurrency): Promise<Prisma.Decimal | null> => {
+    /**
+     * Merchant balance per currency. 'UNCHECKED' = Epay's balance API does not take this
+     * currency (sandbox 2026-11-29: getBalance('USDT') → 1004 "currency(USD,JPY,HKD,GBP,EUR)"):
+     * then Epay's own 10015 "insufficient balance" refusal is the check (nothing moves on it,
+     * and the run pauses that currency).
+     */
+    const balanceOf = async (cur: PayoutCurrency): Promise<Prisma.Decimal | null | 'UNCHECKED'> => {
       if (!balances.has(cur)) {
-        let b: Prisma.Decimal | null = null
+        let b: Prisma.Decimal | null | 'UNCHECKED' = null
         try {
           const r = await epayGateway.getBalance(cur)
-          b = r ? new Prisma.Decimal(r.balance) : null
+          const d = r ? new Prisma.Decimal(r.balance) : null
+          b = d && d.isFinite() ? d : null
         } catch (err) {
-          log.warn({ cur, err: (err as Error).message }, 'auto payout: balance check failed')
+          if (err instanceof EpayRejectedError && String(err.epayCode) === '1004') b = 'UNCHECKED'
+          else log.warn({ cur, err: (err as Error).message }, 'auto payout: balance check failed')
         }
-        balances.set(cur, b && b.isFinite() ? b : null)
-        run.balances[cur] = b && b.isFinite() ? b.toFixed(2) : null
-        if (cur === 'USD') run.balanceUsd = run.balances.USD ?? null
+        balances.set(cur, b)
+        run.balances[cur] = b === 'UNCHECKED' ? 'UNCHECKED' : (b?.toFixed(2) ?? null)
+        if (cur === 'USD') run.balanceUsd = b instanceof Prisma.Decimal ? b.toFixed(2) : null
       }
       return balances.get(cur) ?? null
     }
@@ -314,7 +322,7 @@ export const epayAutoPayoutService = {
         continue
       }
       const needed = amount.add(cfg.feeReserveUsd).add(cfg.minBalanceBufferUsd)
-      if (balance.lt(needed)) {
+      if (balance !== 'UNCHECKED' && balance.lt(needed)) {
         blocked.add(currency)
         run.lowBalance.push(currency)
         run.stoppedBy = 'LOW_BALANCE'
@@ -332,7 +340,9 @@ export const epayAutoPayoutService = {
         })
         if (r.status !== 'FAILED') {
           // Counted as spent whether it settled or is still in flight (UNKNOWN / SUBMITTED).
-          balances.set(currency, balance.sub(amount).sub(cfg.feeReserveUsd))
+          if (balance !== 'UNCHECKED') {
+            balances.set(currency, balance.sub(amount).sub(cfg.feeReserveUsd))
+          }
           platformSpent = platformSpent.add(amount)
           spent.perUser.set(c.userId, userSpent.add(amount))
         }

@@ -67,6 +67,41 @@ export function verifyEpaySign(params: EpaySignParams, key: string, signature?: 
     .trim()
     .toUpperCase()
   if (!/^[0-9A-F]{64}$/.test(received)) return false
-  const expected = epaySign(params, key)
-  return crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(received, 'utf8'))
+  if (matches(params, key, received)) return true
+  // Epay sends some nested objects as JSON STRINGS (crypto pay-in `data.fields`) but signs
+  // them as nested objects (sandbox 2026-11-29: verified only with `fields` parsed). Retry
+  // with JSON-object strings parsed; a forged body still fails (the key is required).
+  const parsed = withJsonObjectStringsParsed(params)
+  return parsed !== null && matches(parsed, key, received)
+}
+
+function matches(params: EpaySignParams, key: string, received: string): boolean {
+  try {
+    const expected = epaySign(params, key)
+    return crypto.timingSafeEqual(Buffer.from(expected, 'utf8'), Buffer.from(received, 'utf8'))
+  } catch {
+    return false // e.g. an array value the scheme does not cover
+  }
+}
+
+/** Copy with every top-level string that is a JSON object parsed; null if there is none. */
+export function withJsonObjectStringsParsed(params: EpaySignParams): EpaySignParams | null {
+  let changed = false
+  const out: EpaySignParams = {}
+  for (const [k, v] of Object.entries(params)) {
+    if (typeof v === 'string' && v.trimStart().startsWith('{')) {
+      try {
+        const p: unknown = JSON.parse(v)
+        if (p && typeof p === 'object' && !Array.isArray(p)) {
+          out[k] = p as EpaySignParams
+          changed = true
+          continue
+        }
+      } catch {
+        /* not JSON: keep the string */
+      }
+    }
+    out[k] = v
+  }
+  return changed ? out : null
 }
