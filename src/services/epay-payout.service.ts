@@ -91,13 +91,20 @@ type SendResult =
   | { merchantOrderNo: string; status: 'FAILED'; failureReason: string }
   | { merchantOrderNo: string; status: 'UNKNOWN' | 'SUBMITTED'; epayOrderNo?: string | null }
 
-/** Apply a crypto create / confirm / query answer to the attempt row. */
-async function applyCryptoAnswer(row: PayoutRow, data: EpayOrderData): Promise<SendResult> {
+/** Apply a crypto create / query answer to the attempt row. */
+async function applyCryptoAnswer(
+  row: PayoutRow,
+  data: EpayOrderData,
+  opts: { confirmIfFrozen: boolean } = { confirmIfFrozen: true },
+): Promise<SendResult> {
   const f = epayFields(data)
   const now = new Date()
   if (f.epayStatus === EPAY_STATUS_FROZEN) {
     // Frozen at Epay, waiting for our confirm (lapses after ~10 min → status 8 → FAILED).
     await moveLive(row.id, { ...f, status: 'SUBMITTED', submittedAt: row.submittedAt ?? now })
+    if (!opts.confirmIfFrozen) {
+      return { merchantOrderNo: row.merchantOrderNo, status: 'SUBMITTED' }
+    }
     return confirmFrozenCrypto(row)
   }
   const outcome = classifyEpayStatus(f.epayStatus)
@@ -129,12 +136,7 @@ async function applyCryptoAnswer(row: PayoutRow, data: EpayOrderData): Promise<S
  */
 async function confirmFrozenCrypto(row: PayoutRow): Promise<SendResult> {
   try {
-    const data = await epayGateway.confirmPayout(row.merchantOrderNo)
-    // A confirm answer that still says 9 is not "confirmed": leave it for the next check.
-    if (String(data?.status ?? '') === EPAY_STATUS_FROZEN) {
-      return { merchantOrderNo: row.merchantOrderNo, status: 'SUBMITTED' }
-    }
-    return applyCryptoAnswer(row, data)
+    await epayGateway.confirmPayout(row.merchantOrderNo)
   } catch (err) {
     const reason = `CONFIRM_${err instanceof EpayRejectedError ? `REJECTED:${String(err.epayCode)}` : 'OUTCOME_UNKNOWN'}`
     await moveLive(row.id, {
@@ -147,6 +149,15 @@ async function confirmFrozenCrypto(row: PayoutRow): Promise<SendResult> {
     )
     return { merchantOrderNo: row.merchantOrderNo, status: 'UNKNOWN' }
   }
+  // Epay accepted the confirm. Its answer is not signed verifiably, so read the outcome from
+  // the (signed) query. A query that still says 9 is left for the next check — no second
+  // confirm from here (no loop).
+  try {
+    const data = await epayGateway.queryPayout(row.merchantOrderNo)
+    return applyCryptoAnswer(row, data, { confirmIfFrozen: false })
+  } catch {
+    return { merchantOrderNo: row.merchantOrderNo, status: 'SUBMITTED' }
+  }
 }
 
 /** USDT payout: create (frozen, status 9) → confirm. Error handling mirrors the Epay transfer. */
@@ -154,11 +165,18 @@ async function sendCryptoPayout(row: PayoutRow): Promise<SendResult> {
   const merchantOrderNo = row.merchantOrderNo
   let data: EpayOrderData
   try {
+    // Epay requires the receiver's country (ISO alpha-2): the agent's profile country.
+    const w = await prisma.withdrawal.findUnique({
+      where: { id: row.withdrawalId },
+      select: { user: { select: { country: true } } },
+    })
+    const country = /^[A-Za-z]{2}$/.test(w?.user?.country ?? '') ? w!.user.country! : 'IN'
     data = await epayGateway.createCryptoPayout({
       merchantOrderNo,
       amount: row.amount.toFixed(2),
       chainType: row.chainType ?? '',
       address: row.receiveEpayAccount,
+      country,
     })
   } catch (err) {
     const code = epayCodeOf(err)
