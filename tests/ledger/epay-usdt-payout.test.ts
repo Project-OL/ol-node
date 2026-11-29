@@ -283,4 +283,25 @@ describe('USDT withdrawals (real Postgres)', () => {
     expect(createEpayTransfer).not.toHaveBeenCalled()
     await prisma.epayAutoPayoutConfig.update({ where: { id: 1 }, data: { enabled: false } })
   })
+
+  it("when Epay's balance API does not take USDT, Epay's own 10015 refusal is the check", async () => {
+    await prisma.epayAutoPayoutConfig.update({ where: { id: 1 }, data: { enabled: true } })
+    await redisClient.del('epay:auto-payout:low-balance-alerted:USDT').catch(() => {})
+    const { EpayRejectedError } = await import('../../src/lib/epay/epay-gateway.client')
+    getBalance.mockImplementation(async (cur: string) => {
+      if (cur === 'USDT') throw new EpayRejectedError('/payoutApi/getBalance', 1004, 'Invalid parameter currency(USD,JPY,HKD,GBP,EUR)')
+      return { currency: cur, balance: '1000000' }
+    })
+    const first = await usdtWithdrawal(1000)
+    const second = await usdtWithdrawal(1000)
+    // The USDT balance is too low at Epay: the first create is refused with 10015.
+    createCryptoPayout.mockRejectedValueOnce(new EpayRejectedError('/payoutApi/createCryptoTransaction', 10015, 'Insufficient balance'))
+    const run = await epayAutoPayoutService.runOnce()
+    expect(run.balances.USDT).toBe('UNCHECKED')
+    expect(run.lowBalance).toEqual(['USDT'])
+    expect(createCryptoPayout).toHaveBeenCalledTimes(1) // the younger one waits
+    expect(await statusOf(first.withdrawalId)).toBe('PENDING_PLATFORM')
+    expect(await statusOf(second.withdrawalId)).toBe('PENDING_PLATFORM')
+    await prisma.epayAutoPayoutConfig.update({ where: { id: 1 }, data: { enabled: false } })
+  })
 })
