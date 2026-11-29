@@ -80,7 +80,12 @@ export const paymentReviewService = {
       const { coinTradingService } = await import('./coinTrading.service')
       const credited = await coinTradingService.creditPaidTopup(
         order.id,
-        { epayOrderNo: order.epayRef, epayStatus: 'MANUAL', paidAmount: paid, paidCurrency: 'USD' },
+        {
+          epayOrderNo: order.epayRef,
+          epayStatus: 'MANUAL',
+          paidAmount: paid,
+          paidCurrency: order.currency,
+        },
         { units, fromStatuses: ['FAILED', 'EXPIRED'] },
       )
       if (!credited) throw new AppError(409, 'Order was already settled', 'ALREADY_SETTLED')

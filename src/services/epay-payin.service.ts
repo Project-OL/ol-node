@@ -234,7 +234,7 @@ async function holdException(
       where: { id: order.id },
       data: {
         paidAmount: paidUsd ? paidUsd.toDecimalPlaces(2) : undefined,
-        paidCurrency: 'USD',
+        paidCurrency: order.expectedCurrency,
         txid: epayTxidOf(data) ?? undefined,
       },
     })
@@ -280,7 +280,7 @@ async function settleReviewDecision(
       epayOrderNo: typeof data.epayOrderNo === 'string' ? data.epayOrderNo : null,
       epayStatus: '7',
       paidAmount: paidUsd,
-      paidCurrency: 'USD',
+      paidCurrency: order.expectedCurrency,
       fee: parseDecimal(data.fee),
     },
     { units, fromStatuses: ['REVIEW'], txid: epayTxidOf(data) },

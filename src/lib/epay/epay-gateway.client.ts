@@ -359,14 +359,16 @@ export const epayGateway = {
 
   /**
    * USDT pay-in (`/payinApi/sendCryptoTransaction`): Epay returns a deposit address the payer
-   * sends USDT to. `amount` is the ORDER amount in USD (`receiveCurrency` USD: it settles to
-   * our USD balance); the USDT to send comes back as `paymentAmount` when Epay states it.
+   * sends USDT to. Business rule (2026-11-27): we keep a SEPARATE USDT balance, so a USDT
+   * pay-in settles in USDT (`receiveCurrency` USDT, no conversion fee) and funds the USDT
+   * payouts. `amount` is the order amount in USDT (packs are priced 1 USDT = 1 USD); the USDT
+   * to send comes back as `paymentAmount` when Epay states it (it may add its fee).
    * `data.fields` is a JSON STRING holding `address`, `chainName`, `singleMin`, `singleMax`.
    * Sent once, never auto-retried.
    */
   async createCryptoPayin(input: {
     merchantOrderNo: string
-    amountUsd: string
+    amountUsdt: string
     chainName: string
     remark?: string
   }): Promise<EpayCryptoPayinData> {
@@ -375,9 +377,9 @@ export const epayGateway = {
       {
         merchantName: env.EPAY_MERCHANT_NAME,
         merchantOrderNo: input.merchantOrderNo,
-        amount: input.amountUsd,
+        amount: input.amountUsdt,
         paymentCurrency: 'USDT',
-        receiveCurrency: 'USD',
+        receiveCurrency: 'USDT',
         chainName: input.chainName,
         notifyUrl: env.EPAY_NOTIFY_URL,
         remark: input.remark,

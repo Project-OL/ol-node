@@ -114,14 +114,14 @@ describe('USDT pay-in (real Postgres)', () => {
       payAmount: '100.2',
     })
     expect(createCryptoPayin).toHaveBeenCalledWith(
-      expect.objectContaining({ amountUsd: '100.00', chainName: 'USDT-TRC20' }),
+      expect.objectContaining({ amountUsdt: '100.00', chainName: 'USDT-TRC20' }),
     )
     queryPayin.mockResolvedValue({
       merchantOrderNo: r.merchantOrderNo,
       status: '7',
       amount: '100.00',
       currency: 'USDT',
-      receiveCurrency: 'USD',
+      receiveCurrency: 'USDT',
       paymentAmount: '100.2',
       txid: '9f1c0ffee',
     })
@@ -132,7 +132,13 @@ describe('USDT pay-in (real Postgres)', () => {
     expect([a, b].filter((x) => x === 'CREDITED')).toHaveLength(1)
     expect(await tradingBalance(user.id)).toBe(1_000_000n)
     const o = await prisma.coinTradingTopupOrder.findUniqueOrThrow({ where: { id: r.orderId } })
-    expect(o).toMatchObject({ status: 'COMPLETED', txid: '9f1c0ffee', payCurrency: 'USDT' })
+    expect(o).toMatchObject({
+      status: 'COMPLETED',
+      txid: '9f1c0ffee',
+      payCurrency: 'USDT',
+      currency: 'USDT',
+      paidCurrency: 'USDT',
+    })
   })
 
   it('an unsupported network is refused before anything is created', async () => {

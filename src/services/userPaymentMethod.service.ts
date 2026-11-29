@@ -88,6 +88,51 @@ export const userPaymentMethodService = {
     await redisClient.del(RedisKeys.userPaymentMethods(userId))
   },
 
+  /**
+   * Bind / replace the USDT withdrawal wallet (agents; part of the EPAY rail). Epay cannot
+   * validate addresses and a send to a wrong one is lost, so the format is checked per network
+   * here. A new or changed address restarts the automatic-payout hold.
+   */
+  async bindUsdt(
+    userId: string,
+    body: { network: string; address: string },
+    securityPassword: string,
+  ) {
+    const { isUsdtEnabled, assertUsdtNetwork, validateUsdtAddress } =
+      await import('../lib/epay/epay-usdt')
+    if (!isUsdtEnabled()) {
+      throw new AppError(503, 'USDT withdrawals are not available right now', 'USDT_DISABLED')
+    }
+    const network = assertUsdtNetwork(body.network)
+    const address = validateUsdtAddress(network, body.address)
+    await securityPasswordService.verifyCurrentPassword(userId, securityPassword)
+    await withdrawalPayoutRailConfigService.assertRailEnabled('EPAY', userId)
+
+    const previous = await prisma.userPaymentMethod.findUnique({
+      where: { userId_methodType: { userId, methodType: 'USDT' } },
+      select: { cryptoAddress: true, cryptoNetwork: true },
+    })
+    const changed = previous?.cryptoAddress !== address || previous?.cryptoNetwork !== network
+    const now = new Date()
+    await prisma.userPaymentMethod.upsert({
+      where: { userId_methodType: { userId, methodType: 'USDT' } },
+      create: {
+        userId,
+        methodType: 'USDT',
+        cryptoAddress: address,
+        cryptoNetwork: network,
+        cryptoAddressChangedAt: now,
+        lastUsedAt: now,
+      },
+      update: {
+        cryptoAddress: address,
+        cryptoNetwork: network,
+        ...(changed && { cryptoAddressChangedAt: now }),
+      },
+    })
+    await redisClient.del(RedisKeys.userPaymentMethods(userId))
+  },
+
   async bindBank(userId: string, body: BindBankInput, securityPassword: string) {
     await withdrawalPayoutRailConfigService.assertRailEnabled('BANK', userId)
     // Field checks run before the PIN so a form mistake never counts as a failed PIN attempt.
@@ -162,6 +207,29 @@ export const userPaymentMethodService = {
       }
     })
 
+    // USDT (agents, EPAY rail, additive 2026-11-27): listed only while USDT is switched on.
+    const { isUsdtEnabled, enabledUsdtNetworks } = await import('../lib/epay/epay-usdt')
+    if (isUsdtEnabled()) {
+      const epayRail = railFieldsForType('EPAY', rails, isAgent, payroll.minWithdrawalUsd)
+      const existing = byType.get('USDT')
+      const usdt = {
+        ...epayRail,
+        /** Networks the user may bind (TRC20 / ERC20 …). */
+        networks: enabledUsdtNetworks(),
+      }
+      methods.push(
+        (existing
+          ? { ...existing, bound: true as const, ...usdt }
+          : {
+              id: null,
+              methodType: 'USDT' as const,
+              bound: false as const,
+              lastUsed: null,
+              ...usdt,
+            }) as (typeof methods)[number],
+      )
+    }
+
     return { methods, bankFields: rails.bankFields }
   },
 
@@ -170,6 +238,15 @@ export const userPaymentMethodService = {
     return rows.map((r) => {
       const lastUsed = r.lastUsedAt?.toISOString() ?? null
       const full = mapPaymentMethodFull(r)
+      if (full.methodType === 'USDT') {
+        return {
+          id: r.id,
+          methodType: 'USDT' as const,
+          network: full.network ?? null,
+          address: full.address ?? null,
+          lastUsed,
+        }
+      }
       if (full.methodType === 'BANK') {
         return {
           id: r.id,

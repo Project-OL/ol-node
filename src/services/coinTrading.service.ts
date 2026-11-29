@@ -634,6 +634,9 @@ export const coinTradingService = {
         idempotencyKey,
         status: 'PENDING',
         merchantOrderNo,
+        // A USDT order is priced and settled in USDT (1 USDT = 1 USD pack price) into our
+        // separate USDT balance; `amountUsd` then holds the USDT amount.
+        ...(isUsdt && { currency: 'USDT' }),
         payCurrency: isUsdt ? 'USDT' : 'USD',
         chainName: network ? epayChainName(network) : null,
         expiresAt: isUsdt ? new Date(Date.now() + env.EPAY_USDT_ORDER_TTL_MIN * 60_000) : null,
@@ -645,7 +648,7 @@ export const coinTradingService = {
       try {
         crypto = await epayGateway.createCryptoPayin({
           merchantOrderNo,
-          amountUsd: amount.toFixed(2),
+          amountUsdt: amount.toFixed(2),
           chainName: epayChainName(network),
           remark: 'Trading coin top-up (USDT)',
         })
@@ -854,6 +857,7 @@ export const coinTradingService = {
           paidAmount: epay.paidAmount,
           tradingCoins: fresh.tradingCoinsAwarded,
           fee: epay.fee,
+          paidCurrency: epay.paidCurrency,
         })
         return true
       },

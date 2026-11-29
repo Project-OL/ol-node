@@ -7,6 +7,7 @@ import {
   EPAY_CODE,
   epayCodeOf,
   EpayRejectedError,
+  EPAY_STATUS_FROZEN,
   epayGateway,
   isDefinitelyNotSent,
   isEpayConfigured,
@@ -83,6 +84,117 @@ async function finalizeSuccess(row: PayoutRow): Promise<void> {
   // Payment transaction list row. Idempotent; a failure throws, so the callback / reconcile
   // retries and this (idempotent) step runs again.
   await paymentTransactionsService.recordEpayPayoutSuccess(row.id)
+}
+
+type SendResult =
+  | { merchantOrderNo: string; status: 'SUCCESS'; epayOrderNo: string | null }
+  | { merchantOrderNo: string; status: 'FAILED'; failureReason: string }
+  | { merchantOrderNo: string; status: 'UNKNOWN' | 'SUBMITTED'; epayOrderNo?: string | null }
+
+/** Apply a crypto create / confirm / query answer to the attempt row. */
+async function applyCryptoAnswer(row: PayoutRow, data: EpayOrderData): Promise<SendResult> {
+  const f = epayFields(data)
+  const now = new Date()
+  if (f.epayStatus === EPAY_STATUS_FROZEN) {
+    // Frozen at Epay, waiting for our confirm (lapses after ~10 min → status 8 → FAILED).
+    await moveLive(row.id, { ...f, status: 'SUBMITTED', submittedAt: row.submittedAt ?? now })
+    return confirmFrozenCrypto(row)
+  }
+  const outcome = classifyEpayStatus(f.epayStatus)
+  if (outcome === 'SUCCESS') {
+    await moveLive(row.id, {
+      ...f,
+      status: 'SUCCESS',
+      submittedAt: row.submittedAt ?? now,
+      completedAt: now,
+    })
+    const fresh = await prisma.epayPayoutOrder.findUniqueOrThrow({ where: { id: row.id } })
+    await finalizeSuccess(fresh)
+    return { merchantOrderNo: row.merchantOrderNo, status: 'SUCCESS', epayOrderNo: f.epayOrderNo }
+  }
+  if (outcome === 'FAILED') {
+    const failureReason = `EPAY_STATUS_${f.epayStatus}`
+    await moveLive(row.id, { ...f, status: 'FAILED', failureReason })
+    return { merchantOrderNo: row.merchantOrderNo, status: 'FAILED', failureReason }
+  }
+  await moveLive(row.id, { ...f, status: 'SUBMITTED', submittedAt: row.submittedAt ?? now })
+  return { merchantOrderNo: row.merchantOrderNo, status: 'SUBMITTED', epayOrderNo: f.epayOrderNo }
+}
+
+/**
+ * Release a frozen (status 9) USDT payout. A refused confirm (already confirmed, lapsed) and a
+ * transport error both leave the attempt live: the reconcile job queries Epay and either
+ * confirms again (still 9), finalizes (7) or fails it (5 / 8). Never double-pays: one order,
+ * and Epay refuses a second confirm.
+ */
+async function confirmFrozenCrypto(row: PayoutRow): Promise<SendResult> {
+  try {
+    const data = await epayGateway.confirmPayout(row.merchantOrderNo)
+    // A confirm answer that still says 9 is not "confirmed": leave it for the next check.
+    if (String(data?.status ?? '') === EPAY_STATUS_FROZEN) {
+      return { merchantOrderNo: row.merchantOrderNo, status: 'SUBMITTED' }
+    }
+    return applyCryptoAnswer(row, data)
+  } catch (err) {
+    const reason = `CONFIRM_${err instanceof EpayRejectedError ? `REJECTED:${String(err.epayCode)}` : 'OUTCOME_UNKNOWN'}`
+    await moveLive(row.id, {
+      status: err instanceof EpayRejectedError ? 'SUBMITTED' : 'UNKNOWN',
+      failureReason: `${reason}:${(err as Error).message}`.slice(0, 255),
+    })
+    log.warn(
+      { merchantOrderNo: row.merchantOrderNo, reason },
+      'epay usdt payout: confirm not done; reconcile re-checks',
+    )
+    return { merchantOrderNo: row.merchantOrderNo, status: 'UNKNOWN' }
+  }
+}
+
+/** USDT payout: create (frozen, status 9) → confirm. Error handling mirrors the Epay transfer. */
+async function sendCryptoPayout(row: PayoutRow): Promise<SendResult> {
+  const merchantOrderNo = row.merchantOrderNo
+  let data: EpayOrderData
+  try {
+    data = await epayGateway.createCryptoPayout({
+      merchantOrderNo,
+      amount: row.amount.toFixed(2),
+      chainType: row.chainType ?? '',
+      address: row.receiveEpayAccount,
+    })
+  } catch (err) {
+    const code = epayCodeOf(err)
+    if (code === EPAY_CODE.DUPLICATE_ORDER) {
+      await moveLive(row.id, { status: 'UNKNOWN', failureReason: 'DUPLICATE_ORDER_AT_EPAY' })
+      return { merchantOrderNo, status: 'UNKNOWN' }
+    }
+    if (code === EPAY_CODE.INSUFFICIENT_BALANCE) {
+      await moveLive(row.id, { status: 'FAILED', failureReason: 'INSUFFICIENT_MERCHANT_BALANCE' })
+      alertPayout(
+        row.withdrawalId,
+        `USDT payout ${merchantOrderNo} (${row.amount.toFixed(2)} USDT) refused: our USDT balance is too low. Top up the USDT balance, then pay again.`,
+      )
+      return { merchantOrderNo, status: 'FAILED', failureReason: 'INSUFFICIENT_MERCHANT_BALANCE' }
+    }
+    if (err instanceof EpayRejectedError) {
+      const reason = `EPAY_REJECTED:${String(err.epayCode)}:${err.epayMessage ?? ''}`.slice(0, 255)
+      await moveLive(row.id, { status: 'FAILED', failureReason: reason })
+      return { merchantOrderNo, status: 'FAILED', failureReason: reason }
+    }
+    if (isDefinitelyNotSent(err)) {
+      const reason = `NOT_SENT:${(err as Error).message}`.slice(0, 255)
+      await moveLive(row.id, { status: 'FAILED', failureReason: reason })
+      return { merchantOrderNo, status: 'FAILED', failureReason: reason }
+    }
+    await moveLive(row.id, {
+      status: 'UNKNOWN',
+      failureReason: `CREATE_OUTCOME_UNKNOWN:${(err as Error).message}`.slice(0, 255),
+    })
+    alertPayout(
+      row.withdrawalId,
+      `USDT payout ${merchantOrderNo}: outcome unknown (network error). It is re-checked every 2 min; do not pay it by hand.`,
+    )
+    return { merchantOrderNo, status: 'UNKNOWN' }
+  }
+  return applyCryptoAnswer(row, data)
 }
 
 /** Bell alert for super admins about one payout (looks up the withdrawer; never throws). */
@@ -167,6 +279,30 @@ export const epayPayoutService = {
         const method = w.paymentMethodId
           ? await tx.userPaymentMethod.findUnique({ where: { id: w.paymentMethodId } })
           : null
+        if (method?.methodType === 'USDT') {
+          // USDT payout from our separate USDT balance (1 USDT per USD of hostPayoutUsd).
+          const address = method.cryptoAddress?.trim()
+          if (!address || !method.cryptoNetwork) {
+            throw new AppError(
+              400,
+              'Agent has no USDT address on this withdrawal',
+              'NO_USDT_ADDRESS',
+            )
+          }
+          return tx.epayPayoutOrder.create({
+            data: {
+              withdrawalId,
+              merchantOrderNo,
+              receiveEpayAccount: address,
+              amount: amount.toDecimalPlaces(2),
+              currency: 'USDT',
+              payoutKind: 'CRYPTO',
+              chainType: `USDT-${method.cryptoNetwork}`,
+              status: 'SUBMITTING',
+              requestedByAdminId: adminUserId,
+            },
+          })
+        }
         const receiveEpayAccount = method?.epayEmail?.trim()
         if (!receiveEpayAccount) {
           throw new AppError(400, 'Host has no Epay account on this withdrawal', 'NO_EPAY_ACCOUNT')
@@ -205,6 +341,8 @@ export const epayPayoutService = {
         currency: row.currency,
       },
     })
+
+    if (row.payoutKind === 'CRYPTO') return sendCryptoPayout(row)
 
     let data: EpayOrderData
     try {
@@ -364,6 +502,12 @@ export const epayPayoutService = {
       })
       log.warn({ merchantOrderNo, source, epayStatus: f.epayStatus }, 'epay payout failed')
       return 'FAILED'
+    }
+    if (row.payoutKind === 'CRYPTO' && f.epayStatus === EPAY_STATUS_FROZEN) {
+      // A USDT payout still frozen at Epay: our confirm never landed. Confirm it now.
+      await moveLive(row.id, { lastQueriedAt: new Date(), queryAttempts: { increment: 1 } })
+      const r = await confirmFrozenCrypto(row)
+      return r.status === 'SUCCESS' ? 'SUCCESS' : r.status === 'FAILED' ? 'FAILED' : 'PENDING'
     }
     await moveLive(row.id, {
       ...f,
