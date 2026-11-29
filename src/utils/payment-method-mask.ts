@@ -12,6 +12,14 @@ export type PaymentMethodLike = {
   upiNumber: string | null
   registeredPhone: string | null
   registeredEmail: string | null
+  cryptoAddress?: string | null
+  cryptoNetwork?: string | null
+}
+
+/** USDT address for lists: first 6 + … + last 4 (the full one only to its owner / payout). */
+export function maskCryptoAddress(a: string | null | undefined): string | null {
+  if (!a) return null
+  return a.length <= 12 ? a : `${a.slice(0, 6)}…${a.slice(-4)}`
 }
 
 /** Last 4 digits only for account numbers (list/card display). */
@@ -71,6 +79,13 @@ export function maskPaymentMethodForDisplay<T extends PaymentMethodLike>(
 }
 
 export function mapPaymentMethodFull(m: PaymentMethodLike) {
+  if (m.methodType === 'USDT') {
+    return {
+      methodType: 'USDT' as const,
+      network: m.cryptoNetwork ?? null,
+      address: m.cryptoAddress ?? null,
+    }
+  }
   if (m.methodType === 'EPAY') {
     return {
       methodType: 'EPAY' as const,
@@ -97,6 +112,13 @@ export function mapPaymentMethodFull(m: PaymentMethodLike) {
 }
 
 export function mapPaymentMethodMaskedForHost(m: PaymentMethodLike) {
+  if (m.methodType === 'USDT') {
+    return {
+      methodType: 'USDT' as const,
+      network: m.cryptoNetwork ?? null,
+      address: maskCryptoAddress(m.cryptoAddress),
+    }
+  }
   if (m.methodType === 'EPAY') {
     return {
       methodType: 'EPAY' as const,
@@ -118,6 +140,9 @@ export function mapPaymentMethodMaskedForHost(m: PaymentMethodLike) {
 
 export function mapPaymentMethodMaskedForAgent(m: PaymentMethodLike) {
   const full = mapPaymentMethodFull(m)
+  if (full.methodType === 'USDT') {
+    return { ...full, address: maskCryptoAddress(full.address) }
+  }
   if (full.methodType === 'EPAY') {
     return {
       ...full,

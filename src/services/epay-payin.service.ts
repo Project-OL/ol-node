@@ -4,6 +4,8 @@ import { redisClient, RedisKeys } from '../config/redis'
 import { mapPool } from '../utils/map-pool'
 import {
   classifyEpayStatus,
+  EPAY_STATUS_EXCEPTION,
+  epayTxidOf,
   EPAY_CODE,
   epayCodeOf,
   EpayRejectedError,
@@ -54,7 +56,18 @@ interface LoadedOrder {
   createdAt: Date
   expectedAmount: Prisma.Decimal
   expectedCurrency: string
+  /** USD (Epay balance) or USDT (crypto deposit; settles to USD). Trading orders only. */
+  payCurrency: string
+  /** USDT orders close on their own clock (Epay ~2 h), not the 24 h USD one. */
+  expiresAt: Date | null
+  /** Admin decision on a REVIEW order (trading only). */
+  reviewDecision: string | null
+  reviewCreditUnits: bigint | null
+  reviewPaidUsd: Prisma.Decimal | null
 }
+
+/** Admin decisions that credit once Epay reports the payment as received (status 7). */
+export const REVIEW_CREDIT_DECISIONS = ['CREDIT_PAID', 'CREDIT_ORDER'] as const
 
 async function loadOrder(kind: Kind, merchantOrderNo: string): Promise<LoadedOrder | null> {
   if (kind === 'PERSONAL_TOPUP') {
@@ -69,6 +82,11 @@ async function loadOrder(kind: Kind, merchantOrderNo: string): Promise<LoadedOrd
       // priceCents is an integer; dividing by 100 is exact in Decimal.
       expectedAmount: new Prisma.Decimal(o.priceCents).div(100),
       expectedCurrency: o.currency,
+      payCurrency: 'USD',
+      expiresAt: null,
+      reviewDecision: null,
+      reviewCreditUnits: null,
+      reviewPaidUsd: null,
     }
   }
   const o = await prisma.coinTradingTopupOrder.findUnique({ where: { merchantOrderNo } })
@@ -81,6 +99,11 @@ async function loadOrder(kind: Kind, merchantOrderNo: string): Promise<LoadedOrd
     createdAt: o.createdAt,
     expectedAmount: o.amountUsd,
     expectedCurrency: o.currency,
+    payCurrency: o.payCurrency,
+    expiresAt: o.expiresAt,
+    reviewDecision: o.reviewDecision,
+    reviewCreditUnits: o.reviewCreditUnits,
+    reviewPaidUsd: o.reviewPaidUsd,
   }
 }
 
@@ -137,7 +160,7 @@ function parseDecimal(v: unknown): Prisma.Decimal | null {
  * (Decimal compare, never float), same currency. Anything else goes to REVIEW for a human.
  */
 export function checkPaidMatchesOrder(
-  order: Pick<LoadedOrder, 'expectedAmount' | 'expectedCurrency'>,
+  order: Pick<LoadedOrder, 'expectedAmount' | 'expectedCurrency'> & { payCurrency?: string },
   merchantOrderNo: string,
   data: EpayOrderData,
 ): { ok: true; paid: EpayPaidFields } | { ok: false; reason: string } {
@@ -145,7 +168,13 @@ export function checkPaidMatchesOrder(
     return { ok: false, reason: `ORDER_NO_MISMATCH:${String(data.merchantOrderNo)}` }
   }
   const amount = parseDecimal(data.amount)
-  const currency = typeof data.currency === 'string' ? data.currency.trim().toUpperCase() : ''
+  // A USDT pay-in settles to USD: the order side is `amount` in the receive currency
+  // (`currency` holds USDT on some crypto responses).
+  const rawCurrency =
+    order.payCurrency === 'USDT'
+      ? (data.receiveCurrency ?? data.settlementCurrency ?? data.currency)
+      : data.currency
+  const currency = typeof rawCurrency === 'string' ? rawCurrency.trim().toUpperCase() : ''
   if (!amount || !currency) return { ok: false, reason: 'PAID_AMOUNT_OR_CURRENCY_MISSING' }
   if (currency !== order.expectedCurrency.toUpperCase()) {
     return { ok: false, reason: `CURRENCY_MISMATCH:${currency}` }
@@ -174,10 +203,91 @@ function alertReview(order: LoadedOrder, merchantOrderNo: string, reason: string
   )
 }
 
-async function creditVerified(order: LoadedOrder, paid: EpayPaidFields): Promise<boolean> {
+async function creditVerified(
+  order: LoadedOrder,
+  paid: EpayPaidFields,
+  data?: EpayOrderData,
+): Promise<boolean> {
   return order.kind === 'PERSONAL_TOPUP'
     ? (await coinWalletService.creditPaidTopup(order.id, paid)) != null
-    : coinTradingService.creditPaidTopup(order.id, paid)
+    : coinTradingService.creditPaidTopup(order.id, paid, { txid: epayTxidOf(data) })
+}
+
+/**
+ * Epay status 11 "Exception": the payer sent more or less than the order (USDT). Epay holds
+ * the money until someone confirms it in the Epay client, then sends status 7. We hold the
+ * order as REVIEW with what was actually paid, and alert admins: they decide in our admin
+ * (credit what was paid / the order amount / reject) BEFORE confirming at Epay.
+ */
+async function holdException(
+  order: LoadedOrder,
+  merchantOrderNo: string,
+  data: EpayOrderData,
+): Promise<PayinSettleResult> {
+  const paidUsd = parseDecimal(data.receiveAmount) ?? parseDecimal(data.amount)
+  const paidUsdt = parseDecimal(data.paymentAmount)
+  const reason = `EPAY_EXCEPTION:paid ${paidUsdt?.toString() ?? '?'} ${String(data.paymentCurrency ?? '')}`
+  const held = await closeOrder(order, 'REVIEW', { epayStatus: '11', failureReason: reason })
+  if (!held) return 'ALREADY_FINAL'
+  if (order.kind === 'TRADING_TOPUP') {
+    await prisma.coinTradingTopupOrder.update({
+      where: { id: order.id },
+      data: {
+        paidAmount: paidUsd ? paidUsd.toDecimalPlaces(2) : undefined,
+        paidCurrency: order.expectedCurrency,
+        txid: epayTxidOf(data) ?? undefined,
+      },
+    })
+  }
+  alertReview(
+    order,
+    merchantOrderNo,
+    `${reason}: decide in Payments → Needs attention, then confirm it in the Epay client`,
+  )
+  log.warn({ merchantOrderNo, reason }, 'epay pay-in exception (wrong amount): held for review')
+  return 'REVIEW'
+}
+
+/**
+ * A REVIEW trading order an admin decided to credit: credit the decided units once Epay
+ * reports the money as received (status 7, after the admin confirmed it in the Epay client).
+ */
+async function settleReviewDecision(
+  order: LoadedOrder,
+  merchantOrderNo: string,
+): Promise<PayinSettleResult> {
+  let data: EpayOrderData
+  try {
+    data = await epayGateway.queryPayin(merchantOrderNo)
+  } catch (err) {
+    if (err instanceof EpayRejectedError) return 'ALREADY_FINAL'
+    throw err
+  }
+  const epayStatus = data?.status == null ? null : String(data.status)
+  if (classifyEpayStatus(epayStatus) !== 'SUCCESS') {
+    await prisma.coinTradingTopupOrder.updateMany({
+      where: { id: order.id, status: 'REVIEW' },
+      data: { lastQueriedAt: new Date(), queryAttempts: { increment: 1 }, epayStatus },
+    })
+    return 'REVIEW'
+  }
+  const units = order.reviewCreditUnits
+  const paidUsd = order.reviewPaidUsd ?? parseDecimal(data.receiveAmount) ?? order.expectedAmount
+  if (!units || units <= 0n) return 'REVIEW'
+  const credited = await coinTradingService.creditPaidTopup(
+    order.id,
+    {
+      epayOrderNo: typeof data.epayOrderNo === 'string' ? data.epayOrderNo : null,
+      epayStatus: '7',
+      paidAmount: paidUsd,
+      paidCurrency: order.expectedCurrency,
+      fee: parseDecimal(data.fee),
+    },
+    { units, fromStatuses: ['REVIEW'], txid: epayTxidOf(data) },
+  )
+  if (credited)
+    log.warn({ merchantOrderNo, units: units.toString() }, 'epay reviewed pay-in credited')
+  return credited ? 'CREDITED' : 'ALREADY_FINAL'
 }
 
 /**
@@ -310,6 +420,15 @@ export const epayPayinService = {
     const order = await loadOrder(kind, merchantOrderNo)
     if (!order) return 'UNKNOWN_ORDER'
 
+    // A held order an admin decided to credit: credit once Epay says the money arrived.
+    if (
+      order.status === 'REVIEW' &&
+      order.kind === 'TRADING_TOPUP' &&
+      (REVIEW_CREDIT_DECISIONS as readonly string[]).includes(order.reviewDecision ?? '')
+    ) {
+      return settleReviewDecision(order, merchantOrderNo)
+    }
+
     // A callback on an order we already credited: Epay sends another callback when it refunds
     // a payment, so re-check for a completed refund and apply the refund policy.
     if (PAYIN_CREDITED_STATUSES.includes(order.status) && source === 'callback') {
@@ -347,9 +466,17 @@ export const epayPayinService = {
     const epayStatus = data?.status == null ? null : String(data.status)
     const outcome = classifyEpayStatus(epayStatus)
 
+    if (epayStatus === EPAY_STATUS_EXCEPTION) return holdException(order, merchantOrderNo, data)
+
     if (outcome === 'PENDING') {
-      if (ageMs > PAYIN_EXPIRE_AFTER_MS) {
-        await closeOrder(order, 'EXPIRED', { epayStatus, failureReason: 'UNPAID_24H' })
+      const expired = order.expiresAt
+        ? Date.now() > order.expiresAt.getTime()
+        : ageMs > PAYIN_EXPIRE_AFTER_MS
+      if (expired) {
+        await closeOrder(order, 'EXPIRED', {
+          epayStatus,
+          failureReason: order.expiresAt ? 'UNPAID_USDT_WINDOW' : 'UNPAID_24H',
+        })
         return 'EXPIRED'
       }
       await touchOrder(order, epayStatus)
@@ -379,7 +506,7 @@ export const epayPayinService = {
       return 'REVIEW'
     }
 
-    const credited = await creditVerified(order, check.paid)
+    const credited = await creditVerified(order, check.paid, data)
     if (credited) {
       log.info({ merchantOrderNo, source, kind }, 'epay pay-in credited')
       return 'CREDITED'
@@ -419,7 +546,7 @@ export const epayPayinService = {
         },
       ],
     }
-    const [personal, trading] = await Promise.all([
+    const [personal, trading, decided] = await Promise.all([
       prisma.coinTopupOrder.findMany({
         where,
         select: { merchantOrderNo: true },
@@ -432,8 +559,24 @@ export const epayPayinService = {
         orderBy: { createdAt: 'asc' },
         take: limit,
       }),
+      // Held orders an admin decided to credit: waiting for Epay to report the money (status 7)
+      // after the admin confirms it in the Epay client.
+      prisma.coinTradingTopupOrder.findMany({
+        where: {
+          status: 'REVIEW',
+          reviewDecision: { in: [...REVIEW_CREDIT_DECISIONS] },
+          merchantOrderNo: { not: null },
+          OR: [
+            { lastQueriedAt: null },
+            { lastQueriedAt: { lt: new Date(now - PAYIN_REQUERY_YOUNG_MS) } },
+          ],
+        },
+        select: { merchantOrderNo: true },
+        orderBy: { reviewedAt: 'asc' },
+        take: limit,
+      }),
     ])
-    const rows = [...personal, ...trading].filter(
+    const rows = [...personal, ...trading, ...decided].filter(
       (r): r is { merchantOrderNo: string } => r.merchantOrderNo != null,
     )
     const results: Record<string, number> = {}

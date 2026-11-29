@@ -19,6 +19,9 @@ const LOW_BALANCE_ALERT_TTL_S = 6 * 60 * 60
 /** Statuses whose amount counts toward the 24 h caps (sent, or possibly sent). */
 const COUNTED_STATUSES = [...EPAY_PAYOUT_LIVE_STATUSES, 'SUCCESS']
 
+/** USD (Epay-email payouts, USD balance) or USDT (wallet payouts, separate USDT balance). */
+export type PayoutCurrency = 'USD' | 'USDT'
+
 export type AutoPayoutConfigDto = {
   enabled: boolean
   maxSinglePayoutUsd: string
@@ -34,6 +37,7 @@ export type AutoPayoutSkip =
   | 'ABOVE_SINGLE_LIMIT'
   | 'USER_DAILY_CAP'
   | 'EMAIL_RECENTLY_CHANGED'
+  | 'USDT_ADDRESS_RECENTLY_CHANGED'
   | 'ACCOUNT_NOT_ACTIVE'
   | 'POINTS_FROZEN'
   | 'SUSPECT_LIST'
@@ -50,8 +54,18 @@ export type AutoPayoutRun = {
     | 'PLATFORM_DAILY_CAP'
     | 'LOW_BALANCE'
     | 'BALANCE_UNAVAILABLE'
+  /** USD balance (kept for older readers); see `balances` for both. */
   balanceUsd: string | null
-  paid: Array<{ withdrawalId: string; amountUsd: string; status: string }>
+  balances: Partial<Record<PayoutCurrency, string | null>>
+  /** Currencies paused this run for a low merchant balance. */
+  lowBalance: PayoutCurrency[]
+  balanceUnavailable: PayoutCurrency[]
+  paid: Array<{
+    withdrawalId: string
+    amountUsd: string
+    status: string
+    currency?: PayoutCurrency
+  }>
   skipped: Array<{ withdrawalId: string; amountUsd: string; reason: AutoPayoutSkip }>
 }
 
@@ -151,6 +165,9 @@ export const epayAutoPayoutService = {
       enabled: cfg.enabled,
       stoppedBy: null,
       balanceUsd: null,
+      balances: {},
+      lowBalance: [],
+      balanceUnavailable: [],
       paid: [],
       skipped: [],
     }
@@ -199,7 +216,15 @@ export const epayAutoPayoutService = {
       }),
       prismaRead.userPaymentMethod.findMany({
         where: { id: { in: methodIds } },
-        select: { id: true, epayEmail: true, epayEmailChangedAt: true, updatedAt: true },
+        select: {
+          id: true,
+          methodType: true,
+          epayEmail: true,
+          epayEmailChangedAt: true,
+          cryptoAddress: true,
+          cryptoAddressChangedAt: true,
+          updatedAt: true,
+        },
       }),
       prismaRead.paymentSuspect.findMany({
         where: { identityType: 'USER', identityValue: { in: userIds }, status: 'ACTIVE' },
@@ -211,24 +236,36 @@ export const epayAutoPayoutService = {
     const suspect = new Set(suspects.map((s) => s.identityValue))
     const holdMs = cfg.emailChangeHoldHours * 60 * 60 * 1000
 
-    let balance: Prisma.Decimal | null = null
-    try {
-      const b = await epayGateway.getBalance('USD')
-      balance = b ? new Prisma.Decimal(b.balance) : null
-    } catch (err) {
-      log.warn({ err: (err as Error).message }, 'auto payout: balance check failed')
+    // Two separate merchant balances (business rule 2026-11-27): USD pays Epay-email payouts,
+    // USDT pays USDT-wallet payouts. Each is read once, lazily, and tracked locally.
+    const balances = new Map<PayoutCurrency, Prisma.Decimal | null>()
+    const blocked = new Set<PayoutCurrency>()
+    const balanceOf = async (cur: PayoutCurrency): Promise<Prisma.Decimal | null> => {
+      if (!balances.has(cur)) {
+        let b: Prisma.Decimal | null = null
+        try {
+          const r = await epayGateway.getBalance(cur)
+          b = r ? new Prisma.Decimal(r.balance) : null
+        } catch (err) {
+          log.warn({ cur, err: (err as Error).message }, 'auto payout: balance check failed')
+        }
+        balances.set(cur, b && b.isFinite() ? b : null)
+        run.balances[cur] = b && b.isFinite() ? b.toFixed(2) : null
+        if (cur === 'USD') run.balanceUsd = run.balances.USD ?? null
+      }
+      return balances.get(cur) ?? null
     }
-    if (!balance || !balance.isFinite()) {
-      run.stoppedBy = 'BALANCE_UNAVAILABLE'
-      return finish()
-    }
-    run.balanceUsd = balance.toFixed(2)
 
     let platformSpent = spent.platform
     for (const c of candidates) {
       const amount = new Prisma.Decimal(c.hostPayoutUsd!.toString())
       const skip = (reason: AutoPayoutSkip) =>
         run.skipped.push({ withdrawalId: c.id, amountUsd: amount.toFixed(2), reason })
+      const method = c.paymentMethodId ? methodById.get(c.paymentMethodId) : undefined
+      const currency: PayoutCurrency = method?.methodType === 'USDT' ? 'USDT' : 'USD'
+      // A currency whose balance ran short this run: its younger withdrawals wait too
+      // (oldest-first within the currency); the other currency carries on.
+      if (blocked.has(currency)) continue
 
       if (amount.gt(cfg.maxSinglePayoutUsd)) {
         skip('ABOVE_SINGLE_LIMIT')
@@ -247,14 +284,16 @@ export const epayAutoPayoutService = {
         skip('SUSPECT_LIST')
         continue
       }
-      const m = c.paymentMethodId ? methodById.get(c.paymentMethodId) : undefined
-      if (!m?.epayEmail) {
+      const m = method
+      const destination = currency === 'USDT' ? m?.cryptoAddress : m?.epayEmail
+      if (!m || !destination) {
         skip('NO_EPAY_ACCOUNT')
         continue
       }
-      const changedAt = m.epayEmailChangedAt ?? m.updatedAt
+      const changedAt =
+        (currency === 'USDT' ? m.cryptoAddressChangedAt : m.epayEmailChangedAt) ?? m.updatedAt
       if (Date.now() - changedAt.getTime() < holdMs) {
-        skip('EMAIL_RECENTLY_CHANGED')
+        skip(currency === 'USDT' ? 'USDT_ADDRESS_RECENTLY_CHANGED' : 'EMAIL_RECENTLY_CHANGED')
         continue
       }
       const userSpent = spent.perUser.get(c.userId) ?? new Prisma.Decimal(0)
@@ -267,19 +306,33 @@ export const epayAutoPayoutService = {
         run.stoppedBy = 'PLATFORM_DAILY_CAP'
         break
       }
+      const balance = await balanceOf(currency)
+      if (!balance) {
+        blocked.add(currency)
+        run.balanceUnavailable.push(currency)
+        if (!run.stoppedBy) run.stoppedBy = 'BALANCE_UNAVAILABLE'
+        continue
+      }
       const needed = amount.add(cfg.feeReserveUsd).add(cfg.minBalanceBufferUsd)
       if (balance.lt(needed)) {
+        blocked.add(currency)
+        run.lowBalance.push(currency)
         run.stoppedBy = 'LOW_BALANCE'
-        await alertLowBalanceOnce(c.userId, balance, needed)
-        break
+        await alertLowBalanceOnce(c.userId, currency, balance, needed)
+        continue
       }
 
       try {
         const r = await epayPayoutService.payWithdrawalViaEpay('system', c.id)
-        run.paid.push({ withdrawalId: c.id, amountUsd: amount.toFixed(2), status: r.status })
+        run.paid.push({
+          withdrawalId: c.id,
+          amountUsd: amount.toFixed(2),
+          status: r.status,
+          currency,
+        })
         if (r.status !== 'FAILED') {
           // Counted as spent whether it settled or is still in flight (UNKNOWN / SUBMITTED).
-          balance = balance.sub(amount).sub(cfg.feeReserveUsd)
+          balances.set(currency, balance.sub(amount).sub(cfg.feeReserveUsd))
           platformSpent = platformSpent.add(amount)
           spent.perUser.set(c.userId, userSpent.add(amount))
         }
@@ -288,14 +341,20 @@ export const epayAutoPayoutService = {
           'failureReason' in r &&
           r.failureReason === 'INSUFFICIENT_MERCHANT_BALANCE'
         ) {
+          blocked.add(currency)
+          run.lowBalance.push(currency)
           run.stoppedBy = 'LOW_BALANCE'
-          break
         }
       } catch (err) {
         // Another path got there first (admin click, refund): nothing was sent by us.
         const code = err instanceof AppError ? err.code : 'ERROR'
         log.warn({ withdrawalId: c.id, code }, 'auto payout: withdrawal not paid')
-        run.paid.push({ withdrawalId: c.id, amountUsd: amount.toFixed(2), status: `ERROR:${code}` })
+        run.paid.push({
+          withdrawalId: c.id,
+          amountUsd: amount.toFixed(2),
+          status: `ERROR:${code}`,
+          currency,
+        })
       }
     }
 
@@ -314,17 +373,18 @@ export const epayAutoPayoutService = {
   },
 }
 
-/** Low merchant balance: alert super admins at most once per 6 h while it lasts. */
+/** Low merchant balance (per currency): alert super admins at most once per 6 h while it lasts. */
 async function alertLowBalanceOnce(
   userId: string,
+  currency: PayoutCurrency,
   balance: Prisma.Decimal,
   needed: Prisma.Decimal,
 ): Promise<void> {
   let first = true
   try {
-    first =
-      (await redisClient.set(LOW_BALANCE_ALERT_KEY, '1', 'EX', LOW_BALANCE_ALERT_TTL_S, 'NX')) ===
-      'OK'
+    // USD keeps the original key name; USDT has its own.
+    const key = currency === 'USD' ? LOW_BALANCE_ALERT_KEY : `${LOW_BALANCE_ALERT_KEY}:${currency}`
+    first = (await redisClient.set(key, '1', 'EX', LOW_BALANCE_ALERT_TTL_S, 'NX')) === 'OK'
   } catch {
     /* Redis down: alert anyway */
   }
@@ -332,6 +392,6 @@ async function alertLowBalanceOnce(
   paymentAttentionService.alert(
     'EPAY_PAYOUT_ATTENTION',
     userId,
-    `Automatic Epay payouts paused: merchant balance $${balance.toFixed(2)}, next payout needs $${needed.toFixed(2)}. Top up the Epay account; payouts resume oldest first.`,
+    `Automatic ${currency} payouts paused: Epay ${currency} balance ${balance.toFixed(2)}, next payout needs ${needed.toFixed(2)}. Top up the ${currency} balance; payouts resume oldest first.`,
   )
 }

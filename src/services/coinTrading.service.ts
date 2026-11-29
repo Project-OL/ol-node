@@ -34,6 +34,13 @@ import { makeEpayMerchantOrderNo } from '../lib/epay/epay-order-no'
 import { PAYIN_CREDITABLE_STATUSES, type EpayPaidFields } from './coin-wallet.service'
 import { prisma } from '../config/database'
 import { paymentTransactionsService } from './payment-transactions.service'
+import { env } from '../config/env'
+import {
+  assertUsdtNetwork,
+  enabledUsdtNetworks,
+  epayChainName,
+  isUsdtEnabled,
+} from '../lib/epay/epay-usdt'
 import { epayBookkeeping } from './epay-bookkeeping'
 import {
   PERSONAL_COIN_EXCHANGE_RATES,
@@ -327,13 +334,46 @@ function formatPackage(row: {
 }
 
 type TopupInitiateResult = {
-  paymentUrl: string
+  /** USD (Epay balance): the cashier page. USDT: null (pay to `usdt.depositAddress`). */
+  paymentUrl: string | null
   orderId: string
   amountUsd: string
   tradingCoinsAwarded: string
   packageId: string | null
   merchantOrderNo?: string
   status?: string
+  /** USD | USDT (additive, 2026-11-27). */
+  payCurrency?: 'USD' | 'USDT'
+  /** USDT orders only. */
+  usdt?: UsdtPayInstructions | null
+}
+
+type UsdtPayInstructions = {
+  network: string
+  depositAddress: string
+  /** Exact USDT to send (from Epay), or null when Epay did not state it: send `amountUsd`. */
+  payAmount: string | null
+  expiresAt: string
+  singleMin: string | null
+  singleMax: string | null
+}
+
+function usdtInstructions(o: {
+  payCurrency: string
+  chainName: string | null
+  depositAddress: string | null
+  payAmount: Prisma.Decimal | null
+  expiresAt: Date | null
+}): UsdtPayInstructions | null {
+  if (o.payCurrency !== 'USDT' || !o.depositAddress) return null
+  return {
+    network: (o.chainName ?? '').replace(/^USDT-/, ''),
+    depositAddress: o.depositAddress,
+    payAmount: o.payAmount ? o.payAmount.toString() : null,
+    expiresAt: (o.expiresAt ?? new Date()).toISOString(),
+    singleMin: null,
+    singleMax: null,
+  }
 }
 
 export const coinTradingService = {
@@ -475,6 +515,9 @@ export const coinTradingService = {
       /** @deprecated ignored; Epay URLs are fixed server-side (EPAY_* env). */
       returnUrl?: string
       idempotencyKey?: string
+      /** USD (default): Epay-balance cashier. USDT: crypto deposit on `network`. */
+      payCurrency?: 'USD' | 'USDT'
+      network?: string
     },
   ) {
     const user = await userRepository.findById(agentUserId)
@@ -485,6 +528,17 @@ export const coinTradingService = {
     }
     if (input.currency.toUpperCase() !== 'USD') {
       throw new AppError(400, 'Only USD top-ups are supported', 'CURRENCY_NOT_SUPPORTED')
+    }
+    if (input.payCurrency === 'USDT') {
+      if (!isUsdtEnabled()) {
+        throw new AppError(503, 'USDT top-up is not available right now', 'USDT_DISABLED')
+      }
+      if (!input.network) {
+        throw new AppError(400, 'network is required for USDT', 'USDT_NETWORK_REQUIRED', {
+          supported: enabledUsdtNetworks(),
+        })
+      }
+      assertUsdtNetwork(input.network)
     }
 
     // Optional client key: retries replay the original order/payment link
@@ -535,6 +589,8 @@ export const coinTradingService = {
       /** @deprecated ignored; Epay URLs are fixed server-side (EPAY_* env). */
       returnUrl?: string
       idempotencyKey?: string
+      payCurrency?: 'USD' | 'USDT'
+      network?: string
     },
   ) {
     let amountUsd: number
@@ -565,6 +621,8 @@ export const coinTradingService = {
       ? `trading-topup:${agentUserId}:${input.idempotencyKey}`
       : `trading-topup:${agentUserId}:${Date.now()}`
     const merchantOrderNo = makeEpayMerchantOrderNo('TRADING_TOPUP')
+    const isUsdt = input.payCurrency === 'USDT'
+    const network = isUsdt ? assertUsdtNetwork(input.network ?? '') : null
     const order = await prisma.coinTradingTopupOrder.create({
       data: {
         agentUserId,
@@ -576,8 +634,60 @@ export const coinTradingService = {
         idempotencyKey,
         status: 'PENDING',
         merchantOrderNo,
+        // A USDT order is priced and settled in USDT (1 USDT = 1 USD pack price) into our
+        // separate USDT balance; `amountUsd` then holds the USDT amount.
+        ...(isUsdt && { currency: 'USDT' }),
+        payCurrency: isUsdt ? 'USDT' : 'USD',
+        chainName: network ? epayChainName(network) : null,
+        expiresAt: isUsdt ? new Date(Date.now() + env.EPAY_USDT_ORDER_TTL_MIN * 60_000) : null,
       },
     })
+
+    if (network) {
+      let crypto: Awaited<ReturnType<typeof epayGateway.createCryptoPayin>>
+      try {
+        crypto = await epayGateway.createCryptoPayin({
+          merchantOrderNo,
+          amountUsdt: amount.toFixed(2),
+          chainName: epayChainName(network),
+          remark: 'Trading coin top-up (USDT)',
+        })
+      } catch (err) {
+        // No address reached the agent, so nothing can have been paid: close it now.
+        await prisma.coinTradingTopupOrder.updateMany({
+          where: { id: order.id, status: 'PENDING' },
+          data: {
+            status: 'FAILED',
+            failureReason:
+              err instanceof EpayRejectedError ? 'EPAY_CREATE_REJECTED' : 'EPAY_CREATE_FAILED',
+          },
+        })
+        throw err
+      }
+      const payAmountRaw = crypto.paymentAmount ?? null
+      const updated = await prisma.coinTradingTopupOrder.update({
+        where: { id: order.id },
+        data: {
+          epayRef: crypto.epayOrderNo ?? null,
+          epayStatus: crypto.status ?? null,
+          depositAddress: crypto.depositAddress,
+          chainName: crypto.chainName,
+          payAmount: payAmountRaw ? new Prisma.Decimal(String(payAmountRaw)) : null,
+        },
+      })
+      const usdt = usdtInstructions(updated)
+      return {
+        paymentUrl: null,
+        orderId: order.id,
+        amountUsd: amount.toFixed(2),
+        tradingCoinsAwarded: tradingCoinsAwarded.toString(),
+        packageId: packageId ?? null,
+        merchantOrderNo,
+        status: 'PENDING',
+        payCurrency: 'USDT' as const,
+        usdt: usdt ? { ...usdt, singleMin: crypto.singleMin, singleMax: crypto.singleMax } : null,
+      }
+    }
     // callbackUrl / returnUrl from the client are ignored on purpose: the notify URL is fixed
     // server-side (EPAY_NOTIFY_URL) so a client can never redirect our payment callbacks.
     let cashier: Awaited<ReturnType<typeof epayGateway.createCashierPayin>>
@@ -617,6 +727,8 @@ export const coinTradingService = {
       packageId: packageId ?? null,
       merchantOrderNo,
       status: 'PENDING',
+      payCurrency: 'USD' as const,
+      usdt: null,
     }
   },
 
@@ -636,6 +748,10 @@ export const coinTradingService = {
       paidAt: order.paidAt?.toISOString() ?? null,
       failureReason: order.failureReason,
       createdAt: order.createdAt.toISOString(),
+      // Additive (2026-11-27): USDT deposit instructions while the order is open.
+      payCurrency: order.payCurrency,
+      usdt: order.status === 'PENDING' ? usdtInstructions(order) : null,
+      txid: order.txid,
     }
     return {
       pendingMerchantOrderNo: order.status === 'PENDING' ? order.merchantOrderNo : null,
@@ -650,10 +766,23 @@ export const coinTradingService = {
    * ledger insert (ledger key `trading-topup:<orderId>` backs it up). Returns false when the
    * order was not PENDING.
    */
-  async creditPaidTopup(orderId: string, epay: EpayPaidFields): Promise<boolean> {
+  async creditPaidTopup(
+    orderId: string,
+    epay: EpayPaidFields,
+    opts: {
+      /** Admin decision: credit this many trading coins instead of the order's. */
+      units?: bigint
+      /** Statuses the claim may start from (default PENDING / FAILED / EXPIRED). */
+      fromStatuses?: readonly string[]
+      txid?: string | null
+    } = {},
+  ): Promise<boolean> {
     const order = await prisma.coinTradingTopupOrder.findUnique({ where: { id: orderId } })
     if (!order) throw new AppError(404, 'Order not found', 'ORDER_NOT_FOUND')
-    if (!(PAYIN_CREDITABLE_STATUSES as readonly string[]).includes(order.status)) return false
+    const fromStatuses = opts.fromStatuses ?? PAYIN_CREDITABLE_STATUSES
+    if (!fromStatuses.includes(order.status)) return false
+    const units = opts.units ?? order.tradingCoinsAwarded
+    if (units <= 0n) return false
     const gatewayRef = epay.epayOrderNo ?? order.epayRef ?? order.merchantOrderNo ?? order.id
     const wallet = await walletRepository.getOrCreate(
       order.agentUserId,
@@ -663,7 +792,7 @@ export const coinTradingService = {
     const credited = await prisma.$transaction(
       async (tx) => {
         const claimed = await tx.coinTradingTopupOrder.updateMany({
-          where: { id: order.id, status: { in: [...PAYIN_CREDITABLE_STATUSES] } },
+          where: { id: order.id, status: { in: [...fromStatuses] } },
           data: {
             status: 'COMPLETED',
             epayRef: gatewayRef,
@@ -671,10 +800,11 @@ export const coinTradingService = {
             paidAmount: epay.paidAmount,
             paidCurrency: epay.paidCurrency,
             paidAt: new Date(),
+            ...(opts.txid ? { txid: opts.txid } : {}),
           },
         })
         if (claimed.count === 0) return false
-        const fresh = order
+        const fresh = { ...order, tradingCoinsAwarded: units }
         await walletRepository.lockForUpdate(tx, wallet.id)
         const last = await tx.coinLedgerEntry.findFirst({
           where: { walletId: wallet.id },
@@ -711,7 +841,14 @@ export const coinTradingService = {
           sourceTable: 'coin_trading_topup_orders',
           sourceId: fresh.id,
           ledgerEntryId: entry.id,
-          metadata: { packageId: fresh.packageId, fee: epay.fee?.toString() ?? null },
+          metadata: {
+            packageId: fresh.packageId,
+            fee: epay.fee?.toString() ?? null,
+            payCurrency: fresh.payCurrency,
+            chainName: fresh.chainName,
+            txid: opts.txid ?? fresh.txid ?? null,
+            ...(opts.units != null && { orderUnits: order.tradingCoinsAwarded.toString() }),
+          },
           occurredAt: new Date(),
         })
         await epayBookkeeping.tradingTopupPaid(tx, {
@@ -720,6 +857,7 @@ export const coinTradingService = {
           paidAmount: epay.paidAmount,
           tradingCoins: fresh.tradingCoinsAwarded,
           fee: epay.fee,
+          paidCurrency: epay.paidCurrency,
         })
         return true
       },
@@ -735,7 +873,7 @@ export const coinTradingService = {
         orderId: order.id,
         merchantOrderNo: order.merchantOrderNo,
         gatewayRef,
-        tradingCoins: order.tradingCoinsAwarded.toString(),
+        tradingCoins: units.toString(),
       },
     })
     return true

@@ -518,6 +518,32 @@ const envSchema = z
       .string()
       .optional()
       .transform((s) => s === 'true'),
+    /** USDT (crypto) pay-in and payout through Epay, for agents. Default OFF. */
+    EPAY_USDT_ENABLED: z
+      .string()
+      .optional()
+      .transform((s) => s === 'true'),
+    /**
+     * USDT networks offered, comma-separated, in display order. Epay documents ERC20 and TRC20
+     * for both directions (BSC was mentioned but is not in the docs yet: add it once its exact
+     * chain name is confirmed in the sandbox).
+     */
+    EPAY_USDT_NETWORKS: z
+      .string()
+      .optional()
+      .transform((s) =>
+        (s ?? 'TRC20,ERC20')
+          .split(',')
+          .map((x) => x.trim().toUpperCase())
+          .filter(Boolean),
+      ),
+    /** Minutes a USDT pay-in order stays open on our side (Epay's default validity is 2 h). */
+    EPAY_USDT_ORDER_TTL_MIN: z.coerce
+      .number()
+      .int()
+      .min(10)
+      .max(24 * 60)
+      .default(150),
     /**
      * Epay callback source IPs (comma-separated). Sandbox: 47.242.34.120. Production:
      * 47.237.182.23, 8.222.205.106 (Epay, 2026-11-23). Extra layer on top of the signature check.

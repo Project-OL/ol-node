@@ -37,7 +37,7 @@ export const paymentAttentionService = {
 
   async list() {
     const now = Date.now()
-    const [personalReview, tradingReview, payouts] = await Promise.all([
+    const [personalReview, tradingReview, payouts, closedUsdt] = await Promise.all([
       prismaRead.coinTopupOrder.findMany({
         where: { status: 'REVIEW' },
         orderBy: { updatedAt: 'desc' },
@@ -63,6 +63,17 @@ export const paymentAttentionService = {
           ],
         },
         orderBy: { createdAt: 'desc' },
+        take: 100,
+      }),
+      // USDT orders we closed unpaid in the last 7 days: a late payment Epay adjusts by hand
+      // (no callback) is credited from here (CREDIT_MANUAL).
+      prismaRead.coinTradingTopupOrder.findMany({
+        where: {
+          payCurrency: 'USDT',
+          status: { in: ['EXPIRED', 'FAILED'] },
+          updatedAt: { gte: new Date(now - BALANCE_FAILURE_WINDOW_MS) },
+        },
+        orderBy: { updatedAt: 'desc' },
         take: 100,
       }),
     ])
@@ -108,6 +119,9 @@ export const paymentAttentionService = {
         units: String(o.coins),
         failureReason: o.failureReason,
         updatedAt: o.updatedAt.toISOString(),
+        payCurrency: 'USD',
+        decision: null as string | null,
+        decisionUnits: null as string | null,
       })),
       ...tradingReview.map((o) => ({
         kind: 'TRADING_TOPUP' as const,
@@ -121,13 +135,34 @@ export const paymentAttentionService = {
         units: o.tradingCoinsAwarded.toString(),
         failureReason: o.failureReason,
         updatedAt: o.updatedAt.toISOString(),
+        payCurrency: o.payCurrency,
+        /** Set once an admin decided; credit decisions wait for Epay's status 7. */
+        decision: o.reviewDecision,
+        decisionUnits: o.reviewCreditUnits?.toString() ?? null,
       })),
     ].sort((a, b) => b.updatedAt.localeCompare(a.updatedAt))
 
+    const closedUsdtItems = closedUsdt.map((o) => ({
+      orderId: o.id,
+      userId: o.agentUserId,
+      merchantOrderNo: o.merchantOrderNo,
+      orderAmount: o.amountUsd.toFixed(2),
+      units: o.tradingCoinsAwarded.toString(),
+      network: (o.chainName ?? '').replace(/^USDT-/, ''),
+      depositAddress: o.depositAddress,
+      status: o.status,
+      failureReason: o.failureReason,
+      updatedAt: o.updatedAt.toISOString(),
+    }))
+
     return {
-      counts: { reviewPayins: reviewItems.length, payouts: payoutItems.length },
+      counts: {
+        reviewPayins: reviewItems.filter((r) => !r.decision).length,
+        payouts: payoutItems.length,
+      },
       reviewPayins: reviewItems,
       payouts: payoutItems,
+      closedUsdt: closedUsdtItems,
     }
   },
 }

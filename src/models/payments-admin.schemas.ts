@@ -44,6 +44,18 @@ export const adminPaymentRefundBodySchema = z.object({
   reason: z.string().trim().min(3).max(500),
 })
 
+/** Admin decision on a held / late-paid agent trading top-up. */
+export const tradingReviewDecisionBodySchema = z.object({
+  decision: z.enum(['CREDIT_PAID', 'CREDIT_ORDER', 'REJECT', 'CREDIT_MANUAL']),
+  /** USD actually received (CREDIT_PAID, CREDIT_MANUAL). Decimal string. */
+  paidUsd: z
+    .string()
+    .trim()
+    .regex(/^\d+(\.\d{1,2})?$/)
+    .optional(),
+  note: z.string().trim().max(2000).optional(),
+})
+
 const usd = z.number().min(0).max(10_000_000)
 
 /** Automatic Epay payouts: partial update; every field optional. */

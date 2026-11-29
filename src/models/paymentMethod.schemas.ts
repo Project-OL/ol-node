@@ -11,6 +11,12 @@ function blankToUndefined(v: unknown): unknown {
   return v
 }
 
+/** USDT withdrawal wallet (agents). The address format is checked per network in the service. */
+export const BindUsdtSchema = z.object({
+  network: z.string().trim().min(2).max(16),
+  address: z.string().trim().min(20).max(128),
+})
+
 export const BindEpaySchema = z.object({
   epayEmail: z.preprocess(
     (v) => {

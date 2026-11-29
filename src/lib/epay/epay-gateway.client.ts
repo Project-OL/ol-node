@@ -283,6 +283,44 @@ export interface EpayTransferData extends EpayOrderData {
   receiveEpayAccount?: string
 }
 
+export interface EpayCryptoPayinData extends EpayOrderData {
+  depositAddress: string
+  chainName: string
+  singleMin: string | null
+  singleMax: string | null
+}
+
+/** Epay sends some nested objects as JSON strings (`fields`, `refundOrder`). */
+export function parseJsonObject(v: unknown): Record<string, unknown> | null {
+  if (v == null || v === '') return null
+  if (typeof v === 'object' && !Array.isArray(v)) return v as Record<string, unknown>
+  if (typeof v === 'string') {
+    try {
+      const p: unknown = JSON.parse(v)
+      return p && typeof p === 'object' && !Array.isArray(p) ? (p as Record<string, unknown>) : null
+    } catch {
+      return null
+    }
+  }
+  return null
+}
+
+/**
+ * On-chain txid from a pay-in query / callback. Epay says it is returned but has not named
+ * the field yet, so the likely spellings are tried in order.
+ */
+export function epayTxidOf(data: Record<string, unknown> | null | undefined): string | null {
+  if (!data) return null
+  for (const k of ['txid', 'txId', 'txID', 'hash', 'txHash', 'transactionHash', 'blockHash']) {
+    const v = data[k]
+    if (typeof v === 'string' && v.trim()) return v.trim().slice(0, 128)
+  }
+  return null
+}
+
+export const EPAY_STATUS_FROZEN = '9'
+export const EPAY_STATUS_EXCEPTION = '11'
+
 export const epayGateway = {
   /**
    * Pay-in through the hosted cashier (`/gateway/sendTransaction`). The payer finishes on
@@ -317,6 +355,101 @@ export const epayGateway = {
       throw new EpayRejectedError('/gateway/sendTransaction', 'NO_EPAY_URL', 'epayUrl missing')
     }
     return data as EpayCashierData & { epayUrl: string }
+  },
+
+  /**
+   * USDT pay-in (`/payinApi/sendCryptoTransaction`): Epay returns a deposit address the payer
+   * sends USDT to. Business rule (2026-11-27): we keep a SEPARATE USDT balance, so a USDT
+   * pay-in settles in USDT (`receiveCurrency` USDT, no conversion fee) and funds the USDT
+   * payouts. `amount` is the order amount in USDT (packs are priced 1 USDT = 1 USD); the USDT
+   * to send comes back as `paymentAmount` when Epay states it (it may add its fee).
+   * `data.fields` is a JSON STRING holding `address`, `chainName`, `singleMin`, `singleMax`.
+   * Sent once, never auto-retried.
+   */
+  async createCryptoPayin(input: {
+    merchantOrderNo: string
+    amountUsdt: string
+    chainName: string
+    remark?: string
+  }): Promise<EpayCryptoPayinData> {
+    const data = await call<EpayOrderData & { fields?: unknown }>(
+      '/payinApi/sendCryptoTransaction',
+      {
+        merchantName: env.EPAY_MERCHANT_NAME,
+        merchantOrderNo: input.merchantOrderNo,
+        amount: input.amountUsdt,
+        paymentCurrency: 'USDT',
+        receiveCurrency: 'USDT',
+        chainName: input.chainName,
+        notifyUrl: env.EPAY_NOTIFY_URL,
+        remark: input.remark,
+        language: 'EN',
+      },
+      'PAYIN',
+      { retries: 0 },
+    )
+    const fields = parseJsonObject(data?.fields)
+    const address = typeof fields?.address === 'string' ? fields.address.trim() : ''
+    if (!address) {
+      throw new EpayRejectedError(
+        '/payinApi/sendCryptoTransaction',
+        'NO_DEPOSIT_ADDRESS',
+        'deposit address missing',
+      )
+    }
+    return {
+      ...data,
+      depositAddress: address,
+      chainName: typeof fields?.chainName === 'string' ? fields.chainName : input.chainName,
+      singleMin: fields?.singleMin != null ? String(fields.singleMin) : null,
+      singleMax: fields?.singleMax != null ? String(fields.singleMax) : null,
+    }
+  },
+
+  /**
+   * USDT payout to an external wallet (`/payoutApi/createCryptoTransaction`). Epay answers
+   * status 9 (funds frozen, waiting for our confirm; lapses after ~10 min) — the caller then
+   * calls `confirmPayout`. Sent once, never auto-retried.
+   */
+  async createCryptoPayout(input: {
+    merchantOrderNo: string
+    amount: string
+    chainType: string
+    address: string
+    country?: string
+  }): Promise<EpayOrderData> {
+    return call<EpayOrderData>(
+      '/payoutApi/createCryptoTransaction',
+      {
+        merchantOrderNo: input.merchantOrderNo,
+        category: 'CRYPTO',
+        transactionType: 'C2C',
+        amount: input.amount,
+        currency: 'USDT',
+        notifyUrl: env.EPAY_NOTIFY_URL,
+        receiverInfo: {
+          chainType: input.chainType,
+          address: input.address,
+          country: input.country,
+        },
+      },
+      'PAYOUT',
+      { retries: 0 },
+    )
+  },
+
+  /** Release a status-9 (frozen) payout to the chain. Safe to repeat: Epay refuses a 2nd. */
+  async confirmPayout(merchantOrderNo: string): Promise<EpayOrderData> {
+    return call<EpayOrderData>('/payoutApi/confirmTransaction', { merchantOrderNo }, 'PAYOUT', {
+      retries: 0,
+    })
+  },
+
+  /** Cancel a status-9 payout (funds released back to our balance). */
+  async cancelPayout(merchantOrderNo: string): Promise<EpayOrderData> {
+    return call<EpayOrderData>('/payoutApi/cancelTransaction', { merchantOrderNo }, 'PAYOUT', {
+      retries: 0,
+    })
   },
 
   async queryPayin(merchantOrderNo: string): Promise<EpayOrderData> {

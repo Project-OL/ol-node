@@ -26,8 +26,11 @@ export const epayBookkeeping = {
       paidAmount: Prisma.Decimal
       tradingCoins: bigint
       fee?: Prisma.Decimal | null
+      /** USD or USDT. USDT is booked 1:1 as USD (the description says so). */
+      paidCurrency?: string
     },
   ): Promise<void> {
+    const usdt = p.paidCurrency?.toUpperCase() === 'USDT'
     await companyCashRepository.create(
       {
         direction: CompanyCashDirection.IN,
@@ -37,7 +40,9 @@ export const epayBookkeeping = {
         currencyType: WalletCurrencyType.TRADING_COIN,
         counterpartyUserId: p.agentUserId,
         ledgerRefId: p.merchantOrderNo,
-        description: 'Epay trading top-up',
+        description: usdt
+          ? 'Epay trading top-up (USDT, booked 1 USDT = 1 USD; USDT balance)'
+          : 'Epay trading top-up',
         adminUserId: SYSTEM,
       },
       tx,
@@ -46,7 +51,9 @@ export const epayBookkeeping = {
       fee: p.fee,
       counterpartyUserId: p.agentUserId,
       ledgerRefId: p.merchantOrderNo,
-      description: 'Epay pay-in fee (trading top-up)',
+      description: usdt
+        ? 'Epay pay-in fee (trading top-up, USDT 1:1)'
+        : 'Epay pay-in fee (trading top-up)',
     })
   },
 

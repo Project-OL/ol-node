@@ -250,6 +250,7 @@ export const DEFAULT_ADMIN_VIEWS: Record<string, string[]> = {
     'GET /admin/payments/transactions',
     'GET /admin/payments/attention',
     'GET /admin/payments/auto-payout',
+    'POST /admin/payments/review/trading/:orderId',
     'PUT /admin/payments/auto-payout',
     'GET /admin/payments/suspects',
     'PATCH /admin/payments/suspects/:id',
