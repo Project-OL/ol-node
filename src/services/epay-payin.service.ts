@@ -524,7 +524,9 @@ export const epayPayinService = {
     if (!isEpayConfigured()) return { checked: 0, results: {} as Record<string, number> }
     const minAgeMs = opts.minAgeMs ?? 60_000
     const requeryAfterMs = opts.requeryAfterMs ?? PAYIN_REQUERY_YOUNG_MS
-    const limit = opts.limit ?? 50
+    // Per table per run (every 2 min), 8 in parallel: 200 keeps every young order on its 2-min
+    // cadence up to ~200 concurrent unpaid orders, far under Epay's 2,000 requests/min.
+    const limit = opts.limit ?? 200
     const now = Date.now()
     const youngSince = new Date(now - PAYIN_YOUNG_ORDER_MS)
     // Backoff: an unpaid order is re-queried every 2 min during its first hour (most payments

@@ -21,6 +21,7 @@ import { auditService } from './audit.service'
 import { paymentTransactionsService } from './payment-transactions.service'
 import { paymentAttentionService } from './payment-attention.service'
 import { countryToIso2 } from '../utils/country-iso2'
+import { isUsdtEnabled } from '../lib/epay/epay-usdt'
 import {
   EPAY_PAYOUT_LIVE_STATUSES,
   isPlatformHandledWithdrawal,
@@ -300,6 +301,9 @@ export const epayPayoutService = {
           ? await tx.userPaymentMethod.findUnique({ where: { id: w.paymentMethodId } })
           : null
         if (method?.methodType === 'USDT') {
+          if (!isUsdtEnabled()) {
+            throw new AppError(503, 'USDT payouts are switched off', 'USDT_DISABLED')
+          }
           // USDT payout from our separate USDT balance (1 USDT per USD of hostPayoutUsd).
           const address = method.cryptoAddress?.trim()
           if (!address || !method.cryptoNetwork) {
