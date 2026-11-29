@@ -20,6 +20,7 @@ import { rootLogger } from '../utils/rootLogger'
 import { auditService } from './audit.service'
 import { paymentTransactionsService } from './payment-transactions.service'
 import { paymentAttentionService } from './payment-attention.service'
+import { countryToIso2 } from '../utils/country-iso2'
 import {
   EPAY_PAYOUT_LIVE_STATUSES,
   isPlatformHandledWithdrawal,
@@ -170,7 +171,8 @@ async function sendCryptoPayout(row: PayoutRow): Promise<SendResult> {
       where: { id: row.withdrawalId },
       select: { user: { select: { country: true } } },
     })
-    const country = /^[A-Za-z]{2}$/.test(w?.user?.country ?? '') ? w!.user.country! : 'IN'
+    // Profiles store the country name ("India"); unknown → IN (most agents).
+    const country = countryToIso2(w?.user?.country) ?? 'IN'
     data = await epayGateway.createCryptoPayout({
       merchantOrderNo,
       amount: row.amount.toFixed(2),
