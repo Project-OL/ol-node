@@ -43,6 +43,7 @@ import { isSerializationAbort, isUniqueViolation } from '../utils/txRetry'
 import { lockWalletsInOrder } from '../utils/wallet-lock-order'
 import { agencyCommissionService } from './agencyCommission.service'
 import { hostRevenueShareConfigService } from './hostRevenueShareConfig.service'
+import { liveChatConfigService } from './liveChatConfig.service'
 import { resolveCategory } from './luckyWater/categoryMap'
 import { payloadFingerprint } from './luckyWater/payloadFingerprint'
 import { resolveEngine, type EngineResolution } from './luckyWater/resolveTier'
@@ -56,8 +57,6 @@ import { runInLuckyMoneyTx } from './luckyWater/luckyMoneyTxContext'
 const TX_TIMEOUT_MS = 15_000
 const TX_MAX_ATTEMPTS = 3
 
-/** Live-server's fixed global-message price (serviceLive.js sendGlobalMessageService). */
-export const GLOBAL_MESSAGE_COST = 10_000n
 /** Largest lucky payout the RTP engine can draw: single JACKPOT 10x, combo WINNER 1.5x + 0.05 boost. */
 export const LUCKY_MAX_REWARD_MULTIPLE = { single: 10n, combo: 2n } as const
 
@@ -1424,22 +1423,24 @@ async function globalMessage(input: GlobalMessageInput) {
         payerUserId: input.senderId,
         withCommission: false,
       })
+      // Admin-editable price (System Settings → Live chat), read under the wallet lock.
+      const cost = await liveChatConfigService.getGlobalMessageCostInTx(tx)
       const coins = await latestCoinBalance(tx, payerCoin.id)
-      if (coins < GLOBAL_MESSAGE_COST) throw insufficient(GLOBAL_MESSAGE_COST, coins)
-      const balanceAfterCoins = coins - GLOBAL_MESSAGE_COST
+      if (coins < cost) throw insufficient(cost, coins)
+      const balanceAfterCoins = coins - cost
       await coinLedgerRepository.insert(tx, {
         walletId: payerCoin.id,
         direction: LedgerDirection.DEBIT,
         txType: CoinTxType.GLOBAL_MESSAGE,
-        amount: GLOBAL_MESSAGE_COST,
+        amount: cost,
         balanceAfter: balanceAfterCoins,
         idempotencyKey: input.idemKey,
         refId: input.messageTxId,
         description: `Sent global message: "${input.message.substring(0, 30)}..."`,
-        metadata: { requestId: input.requestId },
+        metadata: { requestId: input.requestId, costCoins: cost.toString() },
       })
       await walletRepository.bumpVersion(tx, payerCoin.id)
-      const wealth = await applyLevel(tx, input.senderId, LevelType.WEALTH, GLOBAL_MESSAGE_COST)
+      const wealth = await applyLevel(tx, input.senderId, LevelType.WEALTH, cost)
       return { balanceAfterCoins, wealth }
     })
   } catch (err) {

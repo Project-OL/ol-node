@@ -219,6 +219,8 @@ export const DEFAULT_ADMIN_VIEWS: Record<string, string[]> = {
     'GET /admin/agency/withdrawal/:id',
     'GET /admin/system-settings/messaging',
     'PUT /admin/system-settings/messaging',
+    'GET /admin/system-settings/live-chat',
+    'PUT /admin/system-settings/live-chat',
     'GET /admin/system-settings/support',
     'PUT /admin/system-settings/support',
     'GET /admin/system-settings/face-liveness',

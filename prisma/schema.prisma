@@ -2598,6 +2598,17 @@ model MessagingConfig {
   @@map("messaging_config")
 }
 
+/// Singleton: live-room chat prices (admin System Settings → Live chat).
+model LiveChatConfig {
+  id                     Int      @id @default(1)
+  /// Coins charged per global message (internal ledger GLOBAL_MESSAGE debit + wealth XP).
+  globalMessageCostCoins Int      @default(10000) @map("global_message_cost_coins")
+  updatedAt              DateTime @updatedAt @map("updated_at")
+  updatedByUserId        String?  @map("updated_by_user_id") @db.Uuid
+
+  @@map("live_chat_config")
+}
+
 /// Singleton: PENDING_REVIEW contest window before auto-close (resolve/reject tickets).
 model SupportConfig {
   id              Int      @id @default(1)

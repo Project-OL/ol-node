@@ -476,6 +476,44 @@ describe('internal ledger: global message', () => {
     })
     expect(r.balanceAfterCoins).toBe('15000')
   })
+
+  it('charges the admin-configured price (live_chat_config) and records it', async () => {
+    await prisma.liveChatConfig.upsert({
+      where: { id: 1 },
+      create: { id: 1, globalMessageCostCoins: 1_500 },
+      update: { globalMessageCostCoins: 1_500 },
+    })
+    try {
+      const sender = await makeUser({ coins: 2_000n })
+      const messageTxId = randomUUID()
+      const r = await internalLedgerService.globalMessage({
+        requestId: randomUUID(),
+        senderId: sender.id,
+        messageTxId,
+        idemKey: `global-msg:${messageTxId}`,
+        message: 'cheaper now',
+      })
+      expect(r.balanceAfterCoins).toBe('500')
+      const row = await prisma.coinLedgerEntry.findFirstOrThrow({ where: { refId: messageTxId } })
+      expect(row.amount).toBe(1_500n)
+      expect((row.metadata as { costCoins?: string }).costCoins).toBe('1500')
+
+      // Second message: 500 left < 1,500 → 402, nothing written.
+      const second = randomUUID()
+      await expect(
+        internalLedgerService.globalMessage({
+          requestId: randomUUID(),
+          senderId: sender.id,
+          messageTxId: second,
+          idemKey: `global-msg:${second}`,
+          message: 'again',
+        }),
+      ).rejects.toMatchObject({ statusCode: 402, code: 'INSUFFICIENT_COINS' })
+      expect(await prisma.coinLedgerEntry.count({ where: { refId: second } })).toBe(0)
+    } finally {
+      await prisma.liveChatConfig.update({ where: { id: 1 }, data: { globalMessageCostCoins: 10_000 } })
+    }
+  })
 })
 
 describe('internal API (HTTP)', () => {

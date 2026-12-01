@@ -29,6 +29,8 @@ import { AccountDeletionConfigUpdateSchema } from '../../models/accountDeletionC
 import { ReplaceRestrictedIdentityWordsSchema } from '../../models/restrictedIdentityWords.schemas'
 import { hostRevenueShareConfigService } from '../../services/hostRevenueShareConfig.service'
 import { messagingConfigService } from '../../services/messagingConfig.service'
+import { LiveChatConfigUpdateSchema } from '../../models/liveChatConfig.schemas'
+import { liveChatConfigService } from '../../services/liveChatConfig.service'
 import { supportConfigService } from '../../services/supportConfig.service'
 import { appDownloadConfigService } from '../../services/appDownloadConfig.service'
 import { faceLivenessConfigService } from '../../services/faceLivenessConfig.service'
@@ -58,6 +60,7 @@ import { addUtcDays, utcStartOfWeek } from '../../utils/datetime'
  * GET|PUT /v1/admin/system-settings/video-call-price-caps
  * GET|PUT /v1/admin/system-settings/rich-tier
  * GET|PUT /v1/admin/system-settings/messaging
+ * GET|PUT /v1/admin/system-settings/live-chat                     (global message cost)
  * GET|PUT /v1/admin/system-settings/support
  * GET|PUT /v1/admin/system-settings/app-links                     (SUPER_ADMIN)
  * POST    /v1/admin/system-settings/app-links/apk/upload-url      (SUPER_ADMIN)
@@ -233,6 +236,37 @@ export default async function systemSettingsAdminRoutes(app: FastifyInstance) {
       auditService.logAdminFromRequest(request, {
         actionType: 'ADMIN_SYSTEM_SETTINGS_UPDATED',
         actionDetails: { settingKey: 'messaging' },
+      })
+      return reply.send(result)
+    },
+  )
+
+  app.get(
+    '/system-settings/live-chat',
+    { preHandler: [authenticateAdmin] },
+    async (_request, reply) => {
+      return reply.send(await liveChatConfigService.getConfig())
+    },
+  )
+
+  app.put(
+    '/system-settings/live-chat',
+    { preHandler: [authenticateAdmin] },
+    async (request, reply) => {
+      const adminUserId = request.adminUser?.id
+      if (!adminUserId) throw new AppError(401, 'Unauthorized', 'UNAUTHORIZED')
+      const body = LiveChatConfigUpdateSchema.parse(request.body ?? {})
+      const before = await liveChatConfigService.getConfig()
+      const result = await liveChatConfigService.updateConfig(adminUserId, body)
+      auditService.logAdminFromRequest(request, {
+        actionType: 'ADMIN_SYSTEM_SETTINGS_UPDATED',
+        actionDetails: {
+          settingKey: 'live-chat',
+          globalMessageCostCoins: {
+            from: before.globalMessageCostCoins,
+            to: result.globalMessageCostCoins,
+          },
+        },
       })
       return reply.send(result)
     },
