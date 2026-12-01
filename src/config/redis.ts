@@ -446,6 +446,8 @@ export const RedisKeys = {
   payrollConfig: () => 'payroll:config',
   payoutRailConfig: () => 'withdrawal:payout-rail-config',
   messagingConfig: () => 'messaging:config',
+  /** Live-room chat prices (global message cost). */
+  liveChatConfig: () => 'live-chat:config',
   /** Support ticket PENDING_REVIEW contest window (admin system settings). */
   supportConfig: () => 'support:config',
   /** Public store links + current APK for the marketing site. */
@@ -678,6 +680,8 @@ export const AGENCY_COMMISSION_WINDOW_CONFIG_TTL = 300
 export const PAYOUT_RAIL_CONFIG_TTL = 300
 /** Shared message edit/delete action window singleton. */
 export const MESSAGING_CONFIG_TTL = 300
+/** Live-room chat prices singleton (display only; the ledger reads the row in-transaction). */
+export const LIVE_CHAT_CONFIG_TTL = 300
 export const SUPPORT_CONFIG_TTL = 300
 export const APP_DOWNLOAD_CONFIG_TTL = 300
 /** Face Liveness admin gates singleton. */
