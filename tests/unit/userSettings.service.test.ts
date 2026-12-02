@@ -16,9 +16,11 @@ vi.mock('../../src/config/redis', () => ({
 }))
 
 const upsertSettings = vi.fn()
+const findPushPrefs = vi.fn()
 vi.mock('../../src/repositories/userSettings.repository', () => ({
   userSettingsRepository: {
     upsertSettings: (...args: unknown[]) => upsertSettings(...args),
+    findPushPrefs: (...args: unknown[]) => findPushPrefs(...args),
   },
 }))
 
@@ -49,6 +51,8 @@ function makeSettings(overrides: Partial<{
   allowMsgFromMutual: boolean
   allowMsgFromFollowing: boolean
   allowMsgFromStranger: boolean
+  messagePushEnabled: boolean
+  liveOpenAlert: boolean
   createdAt: Date
   updatedAt: Date
 }> = {}) {
@@ -59,6 +63,8 @@ function makeSettings(overrides: Partial<{
     allowMsgFromMutual: true,
     allowMsgFromFollowing: true,
     allowMsgFromStranger: false,
+    messagePushEnabled: true,
+    liveOpenAlert: true,
     createdAt: new Date('2026-03-10T00:00:00Z'),
     updatedAt: new Date('2026-03-10T00:00:00Z'),
     ...overrides,
@@ -180,6 +186,56 @@ describe('userSettingsService', () => {
         code: 'NO_UPDATE_FIELDS',
         statusCode: 400,
       })
+    })
+  })
+
+  describe('notification switches', () => {
+    it('cached entries from before the push prefs read as ON', async () => {
+      cacheGet.mockResolvedValue(
+        JSON.stringify({ id: 'settings-1', userId, language: 'en', allowMsgFromMutual: true }),
+      )
+      const result = await userSettingsService.getOrCreateSettings(userId)
+      expect(result.messagePushEnabled).toBe(true)
+      expect(result.liveOpenAlert).toBe(true)
+    })
+
+    it('updateNotificationSettings maps API names to columns, clears cache and audits', async () => {
+      upsertSettings.mockResolvedValue(makeSettings({ messagePushEnabled: false, liveOpenAlert: true }))
+      const result = await userSettingsService.updateNotificationSettings(
+        userId,
+        { messagePush: false },
+        { request: { ip: '1.1.1.1', headers: {} }, deviceId: 'dev-1' },
+      )
+      expect(upsertSettings).toHaveBeenCalledWith(userId, { messagePushEnabled: false })
+      expect(cacheDelete).toHaveBeenCalledWith(`user:${userId}:settings`)
+      expect(result.messagePushEnabled).toBe(false)
+      expect(result.liveOpenAlert).toBe(true)
+      expect(auditLog).toHaveBeenCalledWith(
+        expect.objectContaining({
+          actionType: 'USER_NOTIFICATION_SETTINGS_UPDATED',
+          actionDetails: { messagePush: false },
+        }),
+      )
+    })
+
+    it('updateNotificationSettings throws NO_UPDATE_FIELDS on an empty body', async () => {
+      await expect(userSettingsService.updateNotificationSettings(userId, {}, {})).rejects.toMatchObject({
+        code: 'NO_UPDATE_FIELDS',
+        statusCode: 400,
+      })
+    })
+
+    it('isMessagePushEnabled: cache first, then DB (no upsert), default ON, never throws', async () => {
+      cacheGet.mockResolvedValueOnce(JSON.stringify({ messagePushEnabled: false }))
+      expect(await userSettingsService.isMessagePushEnabled(userId)).toBe(false)
+
+      cacheGet.mockResolvedValueOnce(null)
+      findPushPrefs.mockResolvedValueOnce(null)
+      expect(await userSettingsService.isMessagePushEnabled(userId)).toBe(true)
+      expect(upsertSettings).not.toHaveBeenCalled()
+
+      cacheGet.mockRejectedValueOnce(new Error('redis down'))
+      expect(await userSettingsService.isMessagePushEnabled(userId)).toBe(true)
     })
   })
 })

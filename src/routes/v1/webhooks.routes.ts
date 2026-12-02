@@ -27,6 +27,11 @@ const LiveSessionEndSchema = z.object({
   endedAt: z.string().datetime().optional(),
 })
 
+const LiveStreamStartedSchema = z.object({
+  hostUserId: z.string().uuid(),
+  streamId: z.string().min(1).max(64),
+})
+
 const ModerationNotifySchema = z.object({
   type: z.enum(['LIVE_CHAT_MUTE', 'LIVE_AUDIO_MUTE']),
   targetUserId: z.string().min(1),
@@ -152,6 +157,29 @@ export async function webhooksRoutes(app: FastifyInstance) {
         endedAt: body.endedAt ? new Date(body.endedAt) : undefined,
       })
       return reply.code(200).send({ ok: true, alreadyEnded: result.alreadyEnded })
+    },
+  )
+
+  /**
+   * Live-server: a host just went live (POST /api/live-stream/go-live succeeded).
+   * Queues the delayed "Live room opening alert" push to followers; the job re-checks
+   * the host is still live before sending. Auth: X-Live-Webhook-Secret
+   */
+  app.post(
+    '/live/stream-started',
+    { preHandler: [verifyLiveWebhookSecret] },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const parsed = LiveStreamStartedSchema.safeParse(request.body ?? {})
+      if (!parsed.success) {
+        throw new AppError(
+          400,
+          parsed.error.issues[0]?.message ?? 'Invalid body',
+          'INVALID_REQUEST',
+        )
+      }
+      const { enqueueLiveOpenAlert } = await import('../../queues/live-session.queue')
+      await enqueueLiveOpenAlert(parsed.data.hostUserId, parsed.data.streamId)
+      return reply.code(202).send({ ok: true })
     },
   )
 

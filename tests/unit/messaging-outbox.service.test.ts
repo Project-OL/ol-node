@@ -35,6 +35,13 @@ vi.mock('../../src/services/pushNotification.service', () => ({
   },
 }));
 
+const isMessagePushEnabled = vi.fn();
+vi.mock('../../src/services/userSettings.service', () => ({
+  userSettingsService: {
+    isMessagePushEnabled: (...a: unknown[]) => isMessagePushEnabled(...a),
+  },
+}));
+
 vi.mock('../../src/config/redis', () => ({
   redisClient: {
     publish: (...a: unknown[]) => publish(...a),
@@ -175,6 +182,8 @@ describe('publishMessageOutboxRowInline', () => {
     publish.mockResolvedValue(1);
     update.mockResolvedValue({});
     sendToUser.mockResolvedValue(undefined);
+    isMessagePushEnabled.mockReset();
+    isMessagePushEnabled.mockResolvedValue(true);
   });
 
   // Phase 5b: the whole point of the inline path is that it never needs to
@@ -263,6 +272,31 @@ describe('publishMessageOutboxRowInline', () => {
 
     expect(sendToUser).not.toHaveBeenCalled();
     expectNoRedundantDbReads();
+  });
+
+  it('does not push to a recipient whose Message notification switch is off, but still delivers the digest', async () => {
+    isMessagePushEnabled.mockImplementation(async (id: string) => id !== 'push-off-peer');
+    await publishMessageOutboxRowInline({
+      outboxId: 13n,
+      conversationId: 'conv-inline-5',
+      payload: {
+        t: 'NEW_MESSAGE',
+        seq: 8,
+        message: { id: 'msg-4', senderId: 'sender-1', type: 'TEXT', content: 'hi' },
+      },
+      members: [
+        { userId: 'sender-1', isMuted: false, mutedUntil: null },
+        { userId: 'push-off-peer', isMuted: false, mutedUntil: null },
+        { userId: 'push-on-peer', isMuted: false, mutedUntil: null },
+      ],
+      conversationType: 'GROUP',
+      sender: { firstName: 'Sam', lastName: null, username: 'sam' },
+    });
+
+    expect(isMessagePushEnabled).toHaveBeenCalledWith('push-off-peer');
+    expect(sendToUser).toHaveBeenCalledTimes(1);
+    expect(sendToUser).toHaveBeenCalledWith('push-on-peer', expect.anything(), { source: 'NEW_MESSAGE' });
+    expect(publish).toHaveBeenCalledWith('msg:user:push-off-peer', expect.any(String));
   });
 
   it('does not push for a non-pushable conversation type', async () => {

@@ -37,6 +37,11 @@ vi.mock('../../src/services/liveSession.service', () => ({
   },
 }))
 
+const enqueueLiveOpenAlert = vi.fn()
+vi.mock('../../src/queues/live-session.queue', () => ({
+  enqueueLiveOpenAlert: (...a: unknown[]) => enqueueLiveOpenAlert(...a),
+}))
+
 import { webhooksRoutes } from '../../src/routes/v1/webhooks.routes'
 
 describe('HTTP contract: webhook routes', () => {
@@ -158,5 +163,42 @@ describe('HTTP contract: webhook routes', () => {
     })
     expect(res.statusCode).toBe(200)
     expect(handleSessionStart).toHaveBeenCalled()
+  })
+
+  const HOST = '11111111-1111-4111-8111-111111111111'
+
+  it('POST /webhooks/live/stream-started returns 401 without secret', async () => {
+    enqueueLiveOpenAlert.mockReset()
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/webhooks/live/stream-started',
+      payload: { hostUserId: HOST, streamId: 's1' },
+    })
+    expect(res.statusCode).toBe(401)
+    expect(enqueueLiveOpenAlert).not.toHaveBeenCalled()
+  })
+
+  it('POST /webhooks/live/stream-started queues the live-open alert → 202', async () => {
+    enqueueLiveOpenAlert.mockReset().mockResolvedValue(undefined)
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/webhooks/live/stream-started',
+      headers: { 'x-live-webhook-secret': process.env.LIVE_WEBHOOK_SECRET! },
+      payload: { hostUserId: HOST, streamId: 's1' },
+    })
+    expect(res.statusCode).toBe(202)
+    expect(enqueueLiveOpenAlert).toHaveBeenCalledWith(HOST, 's1')
+  })
+
+  it('POST /webhooks/live/stream-started rejects a non-uuid host → 400', async () => {
+    enqueueLiveOpenAlert.mockReset()
+    const res = await app.inject({
+      method: 'POST',
+      url: '/api/v1/webhooks/live/stream-started',
+      headers: { 'x-live-webhook-secret': process.env.LIVE_WEBHOOK_SECRET! },
+      payload: { hostUserId: 'h1', streamId: 's1' },
+    })
+    expect(res.statusCode).toBe(400)
+    expect(enqueueLiveOpenAlert).not.toHaveBeenCalled()
   })
 })

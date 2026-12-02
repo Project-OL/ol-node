@@ -481,6 +481,10 @@ export const RedisKeys = {
     `payroll:summary:${agencyUserId}:${periodKey}`,
   /** Active live stream session metadata (JSON: sessionId, agencyUserId, startedAt, roomId). */
   liveActiveSession: (hostUserId: string) => `live:active:${hostUserId}`,
+  /** Live room opening alert: one alert per host per cooldown; value = streamId that claimed it (TTL 30 min). */
+  liveOpenAlertCooldown: (hostUserId: string) => `live:open_alert:cooldown:${hostUserId}`,
+  /** Live room opening alert: SET of batch indexes already sent for this stream, so job retries never resend (TTL 1 h). */
+  liveOpenAlertSentBatches: (streamId: string) => `live:open_alert:sent:${streamId}`,
   /** Reserved for future rate limiting on session start. */
   liveStartRateLimit: (hostUserId: string) => `live:rl:start:${hostUserId}`,
   /**

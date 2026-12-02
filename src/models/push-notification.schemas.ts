@@ -37,7 +37,16 @@ export const ListPushDeliveriesQuerySchema = z.object({
   page: z.coerce.number().int().min(1).default(1),
   limit: z.coerce.number().int().min(1).max(100).default(20),
   status: z.enum(['SENT', 'FAILED', 'SKIPPED']).optional(),
-  source: z.enum(['ADMIN_SINGLE', 'ADMIN_BROADCAST', 'TRANSACTION', 'NEW_MESSAGE']).optional(),
+  source: z
+    .enum([
+      'ADMIN_SINGLE',
+      'ADMIN_BROADCAST',
+      'TRANSACTION',
+      'NEW_MESSAGE',
+      'SUPPORT_TICKET',
+      'LIVE_OPEN',
+    ])
+    .optional(),
   campaignId: z.string().min(1).max(128).optional(),
   /** Default true — restrict to current UTC calendar day. Pass false for all-time (still paginated). */
   todayOnly: z

@@ -27,18 +27,22 @@ export async function enqueueLiveSessionSafetyNet(
   )
 }
 
-/** Fans out an in-app NOTIFICATION to everyone subscribed to this host's "notify when live" toggle. */
-export async function enqueueNotifyLiveSubscribers(
-  hostUserId: string,
-  sessionId: string,
-): Promise<void> {
+/** Wait before alerting so a failed go-live (app restart, no video) never sends followers into an ended room. */
+export const LIVE_OPEN_ALERT_DELAY_MS = 30_000
+
+/**
+ * Live room opening alert for a stream that just went live. Delayed; the job re-checks the
+ * host is still on this stream. jobId = streamId, so a repeated webhook enqueues once.
+ */
+export async function enqueueLiveOpenAlert(hostUserId: string, streamId: string): Promise<void> {
   await liveSessionQueue.add(
-    LIVE_SESSION_JOBS.NOTIFY_LIVE_SUBSCRIBERS,
-    { hostUserId, sessionId },
+    LIVE_SESSION_JOBS.LIVE_OPEN_ALERT,
+    { hostUserId, streamId },
     {
-      jobId: `notify-live-subscribers-${sessionId}`,
-      removeOnComplete: true,
-      removeOnFail: 50,
+      delay: LIVE_OPEN_ALERT_DELAY_MS,
+      jobId: `live-open-alert-${streamId}`,
+      removeOnComplete: 1000,
+      removeOnFail: 200,
       attempts: 3,
       backoff: { type: 'exponential', delay: 5000 },
     },

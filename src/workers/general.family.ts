@@ -1,7 +1,6 @@
 import type Redis from 'ioredis'
 import { Queue, Worker, type Job } from 'bullmq'
 import { env } from '../config/env'
-import { mapPool } from '../utils/map-pool'
 import { prisma } from '../config/database'
 import { runAccountDeletionJob } from '../jobs/account-deletion.job'
 import { runFaceRegistrationSweepJob } from '../jobs/face-registration-sweep.job'
@@ -85,7 +84,6 @@ import { LIVE_SESSION_JOBS, LIVE_SESSION_QUEUE } from '../queues/live-session.co
 import { liveSessionQueue } from '../queues/live-session.queue'
 import { liveSessionRepository } from '../repositories/liveSession.repository'
 import { liveSessionService } from '../services/liveSession.service'
-import { platformMessagingService } from '../services/platformMessaging.service'
 import { LEDGER_AUDIT_JOB, LEDGER_AUDIT_QUEUE } from '../queues/ledger-audit.constants'
 import { processLedgerAuditJob } from '../jobs/ledger-audit.job'
 import type { LedgerAuditJobData } from '../queues/ledger-audit.queue'
@@ -613,40 +611,12 @@ export async function startGeneralWorkerFamily(connection: Redis): Promise<Worke
 
   const liveSessionWorker = new Worker(
     LIVE_SESSION_QUEUE,
-    async (job: Job<{ sessionId?: string; hostUserId?: string }>) => {
-      if (job.name === LIVE_SESSION_JOBS.NOTIFY_LIVE_SUBSCRIBERS) {
-        const { hostUserId, sessionId } = job.data
-        if (!hostUserId || !sessionId) return
-
-        const subscribers = await prisma.broadcastReminder.findMany({
-          where: { creatorId: hostUserId, notifyOnLive: true },
-          select: { userId: true },
-        })
-        if (subscribers.length === 0) return
-
-        const host = await prisma.user.findUnique({
-          where: { id: hostUserId },
-          select: { username: true },
-        })
-        const hostName = host?.username ?? 'Someone you follow'
-
-        await mapPool(subscribers, env.WORKER_CONCURRENCY_PLATFORM_MESSAGE, async (sub) => {
-          try {
-            await platformMessagingService.sendPlatformMessage({
-              targetUserId: sub.userId,
-              type: 'NOTIFICATION',
-              content: `${hostName} is live now!`,
-              metadata: { category: 'notification', refId: sessionId },
-              clientMessageId: `live-notify:${sessionId}:${sub.userId}`,
-            })
-          } catch (err) {
-            console.error('[Live session] Failed to notify live subscriber', {
-              err,
-              hostUserId,
-              subscriberId: sub.userId,
-            })
-          }
-        })
+    async (job: Job<{ sessionId?: string; hostUserId?: string; streamId?: string }>) => {
+      if (job.name === LIVE_SESSION_JOBS.LIVE_OPEN_ALERT) {
+        const { hostUserId, streamId } = job.data
+        if (!hostUserId || !streamId) return
+        const { liveOpenAlertService } = await import('../services/liveOpenAlert.service')
+        await liveOpenAlertService.run(hostUserId, streamId)
       } else if (job.name === LIVE_SESSION_JOBS.SAFETY_NET_SESSION) {
         const { sessionId, hostUserId } = job.data
         if (!sessionId || !hostUserId) return

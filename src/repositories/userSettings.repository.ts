@@ -5,6 +5,8 @@ export interface UserSettingsUpdateData {
   allowMsgFromMutual?: boolean
   allowMsgFromFollowing?: boolean
   allowMsgFromStranger?: boolean
+  messagePushEnabled?: boolean
+  liveOpenAlert?: boolean
 }
 
 export const userSettingsRepository = {
@@ -13,6 +15,14 @@ export const userSettingsRepository = {
       where: { userId },
       update: {},
       create: { userId },
+    })
+  },
+
+  /** Read-only push prefs lookup — no upsert, so a message push never creates a settings row. */
+  async findPushPrefs(userId: string) {
+    return prisma.userSettings.findUnique({
+      where: { userId },
+      select: { messagePushEnabled: true, liveOpenAlert: true },
     })
   },
 
