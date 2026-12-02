@@ -4,6 +4,7 @@ import { RedisKeys } from '../config/redis'
 import { enqueueMessageOutboxPublish } from '../queues/messaging.queue'
 import { isPlatformConversationType } from '../lib/platform-conversations.constants'
 import { pushNotificationService } from './pushNotification.service'
+import { userSettingsService } from './userSettings.service'
 import { buildUserDisplayName } from '../utils/user-display'
 import { rootLogger } from '../utils/rootLogger'
 
@@ -231,6 +232,8 @@ async function maybePushNewMessageNotifications(params: {
   await Promise.all(
     recipients.map(async (r) => {
       try {
+        // "Message notification switch": OFF = message still delivered in-app, no FCM push.
+        if (!(await userSettingsService.isMessagePushEnabled(r.userId))) return
         await pushNotificationService.sendToUser(
           r.userId,
           { title, body, data },

@@ -605,6 +605,10 @@ model UserSettings {
   effectLuckyGift       Boolean  @default(true) @map("effect_lucky_gift")
   effectEntry           Boolean  @default(true) @map("effect_entry")
   effectGlobal          Boolean  @default(true) @map("effect_global")
+  /// New message notification screen: FCM push for new DIRECT/GROUP messages (in-app delivery is unaffected).
+  messagePushEnabled    Boolean  @default(true) @map("message_push_enabled")
+  /// New message notification screen: "Live room opening alerts" — push when someone I follow goes live.
+  liveOpenAlert         Boolean  @default(true) @map("live_open_alert")
   createdAt             DateTime @default(now()) @map("created_at")
   updatedAt             DateTime @updatedAt @map("updated_at")
 
@@ -4378,6 +4382,8 @@ enum PushDeliverySource {
   TRANSACTION
   NEW_MESSAGE
   SUPPORT_TICKET
+  /// "X is live now" to followers / per-creator subscribers (live-open-alert job).
+  LIVE_OPEN
 }
 
 model PushDeliveryLog {

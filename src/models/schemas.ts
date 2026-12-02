@@ -270,6 +270,17 @@ export const updateMessagePrivacySchema = z
     { message: 'At least one field required' },
   )
 
+/** PUT /settings/notifications — New message notification screen switches. */
+export const updateNotificationSettingsSchema = z
+  .object({
+    messagePush: z.boolean().optional(),
+    liveRoomAlerts: z.boolean().optional(),
+  })
+  .refine(
+    (data) => typeof data.messagePush === 'boolean' || typeof data.liveRoomAlerts === 'boolean',
+    { message: 'At least one field required' },
+  )
+
 export const updateLiveMicStatusSchema = z.object({
   hideMicStatus: z.boolean(),
 })

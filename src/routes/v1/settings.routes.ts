@@ -5,6 +5,7 @@ import {
   updateLanguageSchema,
   updateMessagePrivacySchema,
   updateLiveMicStatusSchema,
+  updateNotificationSettingsSchema,
 } from '../../models/schemas'
 import { userSettingsService } from '../../services/userSettings.service'
 import { privacyService } from '../../services/privacy.service'
@@ -25,7 +26,8 @@ export default async function settingsRoutes(app: FastifyInstance) {
       preHandler: preAuth,
       schema: {
         tags: ['Settings'],
-        description: 'Get user language, messaging privacy, and live mic privacy settings',
+        description:
+          'Get user language, messaging privacy, notification switches, and live mic privacy settings',
       },
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
@@ -42,7 +44,47 @@ export default async function settingsRoutes(app: FastifyInstance) {
           allowMsgFromFollowing: settings.allowMsgFromFollowing,
           allowMsgFromStranger: settings.allowMsgFromStranger,
         },
+        notifications: {
+          messagePush: settings.messagePushEnabled,
+          liveRoomAlerts: settings.liveOpenAlert,
+        },
         liveMicHidden: privacy.hideMicStatus ?? false,
+      })
+    },
+  )
+
+  app.put(
+    '/notifications',
+    {
+      preHandler: [...preAuth, settingsRateLimit],
+      schema: {
+        tags: ['Settings'],
+        description:
+          'Update the New message notification switches (message push, live room opening alerts)',
+      },
+    },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const userId = request.userId!
+      const parsed = updateNotificationSettingsSchema.safeParse(request.body)
+      if (!parsed.success) {
+        throw new AppError(
+          400,
+          parsed.error.issues[0]?.message ?? 'Validation failed',
+          'INVALID_REQUEST',
+        )
+      }
+
+      const result = await userSettingsService.updateNotificationSettings(userId, parsed.data, {
+        request: {
+          ip: request.ip,
+          headers: request.headers as Record<string, string | undefined>,
+        },
+        deviceId: request.deviceId ?? null,
+      })
+
+      return reply.status(200).send({
+        messagePush: result.messagePushEnabled,
+        liveRoomAlerts: result.liveOpenAlert,
       })
     },
   )
