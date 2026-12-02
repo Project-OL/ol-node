@@ -2,7 +2,11 @@ import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { z } from 'zod'
 import { AppError } from '../../middlewares/errorHandler'
 import { authenticateAdmin } from '../../middlewares/adminAuth.middleware'
-import { adminUserTagsBodySchema } from '../../models/admin-user-tags.schemas'
+import {
+  adminTagDefinitionCreateSchema,
+  adminTagUsersQuerySchema,
+  adminUserTagsBodySchema,
+} from '../../models/admin-user-tags.schemas'
 import { adminUserSearchQuerySchema } from '../../models/admin-user-search.schemas'
 import { adminUserPatchBodySchema } from '../../models/admin-user-detail.schemas'
 import {
@@ -111,6 +115,131 @@ export default async function userAdminRoutes(app: FastifyInstance) {
       return reply.send(
         await adminUserSearchService.getRegistrationStats(request.adminCountryScope),
       )
+    },
+  )
+
+  app.get(
+    '/user-tags',
+    {
+      preHandler: preAuth,
+      schema: {
+        tags: ['Admin', 'Users'],
+        description:
+          'Every stored admin tag with its non-deleted user count. Tags are grouped ignoring case, spaces and underscores (`label` = most common spelling, `variants` = all spellings). Derived tags (agency, coinseller, VIP, RICH) are not stored and not listed.',
+      },
+    },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      return reply.send(await adminUserTagsService.listTags(request.adminCountryScope))
+    },
+  )
+
+  app.get(
+    '/user-tags/users',
+    {
+      preHandler: preAuth,
+      schema: {
+        tags: ['Admin', 'Users'],
+        description:
+          'Page of non-deleted users carrying one stored admin tag (matched ignoring case, spaces, underscores), newest account first.',
+        querystring: {
+          type: 'object',
+          required: ['tag'],
+          properties: {
+            tag: { type: 'string', minLength: 1, maxLength: 50 },
+            page: { type: 'integer', minimum: 1, maximum: 10000 },
+            limit: { type: 'integer', minimum: 1, maximum: 100 },
+          },
+        },
+      },
+    },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const parsed = adminTagUsersQuerySchema.safeParse(request.query ?? {})
+      if (!parsed.success) {
+        throw new AppError(
+          400,
+          parsed.error.issues[0]?.message ?? 'Invalid query',
+          'INVALID_REQUEST',
+        )
+      }
+      return reply.send(
+        await adminUserTagsService.listTagUsers(parsed.data, request.adminCountryScope),
+      )
+    },
+  )
+
+  app.get(
+    '/user-tags/definitions',
+    {
+      preHandler: preAuth,
+      schema: {
+        tags: ['Admin', 'Users'],
+        description:
+          'Tags created on the User Tags page, oldest first. `value` is exactly as typed and is the string stored on users when assigned in user detail.',
+      },
+    },
+    async (_request: FastifyRequest, reply: FastifyReply) => {
+      return reply.send(await adminUserTagsService.listDefinitions())
+    },
+  )
+
+  app.post(
+    '/user-tags/definitions',
+    {
+      preHandler: preAuth,
+      schema: {
+        tags: ['Admin', 'Users'],
+        description:
+          'Create a tag. `value` is kept exactly as typed (trimmed only, max 50). One tag per key (case, spaces and underscores ignored): 409 TAG_EXISTS. Built-in badges and system tags (agency, coinseller, VIP, RICH…): 409 TAG_RESERVED.',
+        body: {
+          type: 'object',
+          required: ['value'],
+          properties: { value: { type: 'string', minLength: 1, maxLength: 50 } },
+        },
+      },
+    },
+    async (request: FastifyRequest, reply: FastifyReply) => {
+      const parsed = adminTagDefinitionCreateSchema.safeParse(request.body ?? {})
+      if (!parsed.success) {
+        throw new AppError(
+          400,
+          parsed.error.issues[0]?.message ?? 'Invalid body',
+          'INVALID_REQUEST',
+        )
+      }
+      const result = await adminUserTagsService.createDefinition(
+        parsed.data.value,
+        request.adminUser?.id ?? null,
+      )
+      auditService.logAdminFromRequest(request, {
+        actionType: 'ADMIN_USER_TAG_DEFINITION_CREATED',
+        actionDetails: { tagId: result.definition.id, value: result.definition.value },
+      })
+      return reply.code(201).send(result)
+    },
+  )
+
+  app.delete<{ Params: { tagId: string } }>(
+    '/user-tags/definitions/:tagId',
+    {
+      preHandler: preAuth,
+      schema: {
+        tags: ['Admin', 'Users'],
+        description:
+          'Delete a created tag from the list. Users who already carry it keep it (remove it per user in user detail).',
+        params: {
+          type: 'object',
+          required: ['tagId'],
+          properties: { tagId: { type: 'string', format: 'uuid' } },
+        },
+      },
+    },
+    async (request, reply) => {
+      const result = await adminUserTagsService.deleteDefinition(request.params.tagId)
+      auditService.logAdminFromRequest(request, {
+        actionType: 'ADMIN_USER_TAG_DEFINITION_DELETED',
+        actionDetails: { tagId: result.definition.id, value: result.definition.value },
+      })
+      return reply.send(result)
     },
   )
 

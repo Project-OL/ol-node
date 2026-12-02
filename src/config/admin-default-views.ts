@@ -17,6 +17,13 @@ export const DEFAULT_ADMIN_VIEWS: Record<string, string[]> = {
     'GET /admin/users/search/history',
     'GET /admin/users/stats',
   ],
+  UserTagsView: [
+    'GET /admin/user-tags',
+    'GET /admin/user-tags/users',
+    'GET /admin/user-tags/definitions',
+    'POST /admin/user-tags/definitions',
+    'DELETE /admin/user-tags/definitions/:id',
+  ],
   UserDetailView: [
     'GET /admin/users/search',
     'GET /admin/users/search/history',
@@ -27,6 +34,7 @@ export const DEFAULT_ADMIN_VIEWS: Record<string, string[]> = {
     'POST /admin/users/:id/kyc/govt-id/confirm',
     'POST /admin/users/:id/agency-application/reopen',
     'PUT /admin/users/:id/tags',
+    'GET /admin/user-tags/definitions',
     'GET /admin/users/:id/wallet',
     'GET /admin/users/:id/vip',
     'GET /admin/users/:id/guardians',

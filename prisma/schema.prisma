@@ -4248,6 +4248,20 @@ model AdminViewAssignment {
   @@map("admin_view_assignments")
 }
 
+/// Admin-defined user tags (User Tags page). `value` is stored exactly as the admin typed it
+/// (trimmed only) and is what gets written into `users.admin_tags` when assigned. `tag_key`
+/// (lower-case, spaces/underscores removed) keeps "VIP Host" and "vip_host" from both existing.
+/// Deleting a definition does not touch users who already carry the tag.
+model AdminTagDefinition {
+  id               String   @id @default(uuid()) @db.Uuid
+  value            String   @db.VarChar(50)
+  tagKey           String   @unique @map("tag_key") @db.VarChar(50)
+  createdByAdminId String?  @map("created_by_admin_id")
+  createdAt        DateTime @default(now()) @map("created_at")
+
+  @@map("admin_tag_definitions")
+}
+
 /// Countries an admin may search/act on via the country-scoped user search page.
 /// Zero rows for an admin = unrestricted (legacy behavior), same convention as
 /// AdminViewAssignment: 0 assignments = role-only gating, >=1 = restricted.

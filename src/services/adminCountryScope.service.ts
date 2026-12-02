@@ -26,6 +26,7 @@ const COUNTRY_FILTERED_LISTS: RegExp[] = [
   /^\/admin\/transactions\/(coins|points|trading-coins|game-diamonds|coin-trading-transfers|gifts|subscriptions|vip-purchases|store-purchases)$/,
   /^\/admin\/agency\/payroll\/(assignments|disputed|pending-platform)$/,
   /^\/admin\/users\/(search|search\/history|stats)$/,
+  /^\/admin\/user-tags(\/users)?$/,
 ]
 
 /** Company-wide finance views: refused to country-restricted admins. */
