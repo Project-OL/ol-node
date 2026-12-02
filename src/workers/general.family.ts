@@ -616,6 +616,7 @@ export async function startGeneralWorkerFamily(connection: Redis): Promise<Worke
         const { hostUserId, streamId } = job.data
         if (!hostUserId || !streamId) return
         const { liveOpenAlertService } = await import('../services/liveOpenAlert.service')
+        // Outcome is logged by the service: "live open alert sent" / "live open alert skipped".
         await liveOpenAlertService.run(hostUserId, streamId)
       } else if (job.name === LIVE_SESSION_JOBS.SAFETY_NET_SESSION) {
         const { sessionId, hostUserId } = job.data

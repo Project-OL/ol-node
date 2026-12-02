@@ -56,6 +56,14 @@ export const liveOpenAlertService = {
    * belongs to this streamId, and batches already sent are recorded in Redis and skipped.
    */
   async run(hostUserId: string, streamId: string): Promise<LiveOpenAlertResult> {
+    const result = await this.runOnce(hostUserId, streamId)
+    if ('skipped' in result) {
+      log.info({ hostUserId, streamId, skipped: result.skipped }, 'live open alert skipped')
+    }
+    return result
+  },
+
+  async runOnce(hostUserId: string, streamId: string): Promise<LiveOpenAlertResult> {
     // Still live on this stream? (Live-server's marker; a failed go-live has deleted it by now.)
     const activeStreamId = await redisClient.get(RedisKeys.userActiveStream(hostUserId))
     if (activeStreamId !== streamId) return { skipped: 'NOT_LIVE' }
