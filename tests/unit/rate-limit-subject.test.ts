@@ -128,6 +128,45 @@ describe('SEC-18 global @fastify/rate-limit wiring (same options as app.ts, in-m
   })
 })
 
+describe('game-provider callbacks skip the global limiter', () => {
+  it('isRateLimitExemptPath: health + /api/<v>/game-webhooks/* only', async () => {
+    const { isRateLimitExemptPath } = await import('../../src/middlewares/requestLogger')
+    const { env } = await import('../../src/config/env')
+    const v = env.API_VERSION
+    expect(isRateLimitExemptPath('/health')).toBe(true)
+    expect(isRateLimitExemptPath(`/api/${v}/game-webhooks/baishun/v1/api/change_balance`)).toBe(true)
+    expect(isRateLimitExemptPath(`/api/${v}/game-webhooks/baishun/v1/api/get_sstoken?x=1`)).toBe(true)
+    expect(isRateLimitExemptPath(`/api/${v}/games/launch`)).toBe(false)
+    expect(isRateLimitExemptPath(`/api/${v}/auth/login`)).toBe(false)
+    expect(isRateLimitExemptPath('/game-webhooks/baishun')).toBe(false)
+  })
+
+  it('one provider IP with no token is not capped on game-webhooks, other anon paths still are', async () => {
+    const { isRateLimitExemptPath } = await import('../../src/middlewares/requestLogger')
+    const { env } = await import('../../src/config/env')
+    const Fastify = (await import('fastify')).default
+    const rateLimit = (await import('@fastify/rate-limit')).default
+    const app = Fastify()
+    await app.register(rateLimit, {
+      max: 3,
+      timeWindow: 60_000,
+      allowList: (r) => isRateLimitExemptPath(r.url),
+      keyGenerator: (r) => rateLimitSubject(r).key,
+    })
+    const hook = `/api/${env.API_VERSION}/game-webhooks/baishun/v1/api/change_balance`
+    app.post(hook, async () => ({ code: 0 }))
+    app.post('/other', async () => ({ ok: true }))
+    await app.ready()
+    const codes: number[] = []
+    for (let i = 0; i < 10; i++) codes.push((await app.inject({ method: 'POST', url: hook })).statusCode)
+    expect(codes.every((c) => c === 200)).toBe(true)
+    const other: number[] = []
+    for (let i = 0; i < 4; i++) other.push((await app.inject({ method: 'POST', url: '/other' })).statusCode)
+    expect(other).toEqual([200, 200, 200, 429])
+    await app.close()
+  })
+})
+
 describe('SEC-18 identifier buckets', () => {
   it('phone formatting and email casing map to one bucket', () => {
     expect(identifierBucket('+91 98765-43210')).toBe(identifierBucket('+919876543210'))
