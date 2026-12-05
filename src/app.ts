@@ -15,7 +15,12 @@ import { logger } from './config/logger'
 import { redisClient } from './config/redis'
 import { errorHandler } from './middlewares/errorHandler'
 import { notFoundHandler } from './middlewares/notFoundHandler'
-import { isHealthPath, requestIdHook, requestLoggerHook } from './middlewares/requestLogger'
+import {
+  isHealthPath,
+  isRateLimitExemptPath,
+  requestIdHook,
+  requestLoggerHook,
+} from './middlewares/requestLogger'
 import {
   requestTimingOnRequest,
   requestTimingOnResponse,
@@ -233,7 +238,7 @@ export async function buildApp() {
     timeWindow: env.RATE_LIMIT_TIME_WINDOW,
     ...(labInMemoryRateLimit ? {} : { redis: redisClient }),
     skipOnError: labInMemoryRateLimit,
-    allowList: (req) => isHealthPath(req.url),
+    allowList: (req) => isRateLimitExemptPath(req.url),
     // SEC-12: the IP is req.ip (honours TRUST_PROXY_HOPS), never the raw leftmost X-Forwarded-For.
     keyGenerator: (req) => rateLimitSubject(req).key,
     errorResponseBuilder: () => ({
@@ -244,7 +249,7 @@ export async function buildApp() {
   })
 
   if (!labInMemoryRateLimit && env.RATE_LIMIT_IP_FLOOD_MAX > 0) {
-    app.addHook('onRequest', ipFloodGuardHook(isHealthPath))
+    app.addHook('onRequest', ipFloodGuardHook(isRateLimitExemptPath))
   }
   app.addHook('onRequest', requestIdHook)
   app.addHook('onRequest', requestLoggerHook)

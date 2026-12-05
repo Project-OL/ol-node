@@ -11,6 +11,18 @@ export function isHealthPath(url: string): boolean {
   return path === '/health' || path.startsWith('/health/')
 }
 
+/**
+ * Paths the global per-IP / per-user rate limiter skips. Besides health checks this is the
+ * game-provider callbacks (`/game-webhooks/*`): BAISHUN sends every user's bets from one
+ * server IP with no user token, so they all shared one anonymous IP bucket and peak minutes
+ * (~350 calls/min, 2026-12-04) were rejected with 429. Those routes are already protected by
+ * the provider signature, a 15 s timestamp window and a one-time nonce.
+ */
+export function isRateLimitExemptPath(url: string): boolean {
+  if (isHealthPath(url)) return true
+  return requestPath(url).startsWith(`/api/${env.API_VERSION}/game-webhooks/`)
+}
+
 export async function requestIdHook(request: FastifyRequest, _reply: FastifyReply) {
   const id = (request.headers['x-request-id'] as string | undefined) ?? request.id
   request.log = request.log.child({ requestId: id, traceId: id })
