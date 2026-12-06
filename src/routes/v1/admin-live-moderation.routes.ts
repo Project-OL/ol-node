@@ -12,6 +12,14 @@ import {
 } from '../../models/admin-user-restriction.schemas'
 import { adminLiveModerationService } from '../../services/adminLiveModeration.service'
 import { adminLiveStreamService } from '../../services/adminLiveStream.service'
+import { adminPartyService } from '../../services/adminParty.service'
+import { z } from 'zod'
+
+const adminPartySeatActionBodySchema = z.object({
+  targetUserId: z.string().uuid(),
+  action: z.enum(['REMOVE', 'MUTE', 'UNMUTE']),
+  reason: z.string().trim().max(500).optional(),
+})
 
 const preAuth = [authenticateAdmin]
 const preAuthSuperAdmin = [authenticateAdmin, requireAdminRole('SUPER_ADMIN')]
@@ -130,6 +138,50 @@ export default async function adminLiveModerationRoutes(app: FastifyInstance) {
       return reply.send(
         await adminLiveStreamService.requestStopByRef({
           streamRef: request.params.streamRef,
+          adminUserId: request.adminUser!.id,
+          reason: parsed.data.reason,
+        }),
+      )
+    },
+  )
+
+  app.get<{ Params: { streamRef: string } }>(
+    '/live-streams/:streamRef/party',
+    {
+      preHandler: preAuth,
+      schema: {
+        tags: ['Admin', 'Live', 'Party'],
+        description:
+          'Party room monitor: 12 seats (timed seats 2-4 with today\'s party seconds and whether they count now), request queue, audience count.',
+      },
+    },
+    async (request, reply) => reply.send(await adminPartyService.getParty(request.params.streamRef)),
+  )
+
+  app.post<{ Params: { streamRef: string } }>(
+    '/live-streams/:streamRef/party/seat-action',
+    {
+      preHandler: preAuth,
+      schema: {
+        tags: ['Admin', 'Live', 'Party'],
+        description:
+          'Remove a user from their party seat, or mute / unmute them. Queued to Live-server (applied within ~2 s).',
+      },
+    },
+    async (request, reply) => {
+      const parsed = adminPartySeatActionBodySchema.safeParse(request.body ?? {})
+      if (!parsed.success) {
+        throw new AppError(
+          400,
+          parsed.error.issues[0]?.message ?? 'Invalid body',
+          'INVALID_REQUEST',
+        )
+      }
+      return reply.send(
+        await adminPartyService.queueSeatAction({
+          streamRef: request.params.streamRef,
+          targetUserId: parsed.data.targetUserId,
+          action: parsed.data.action,
           adminUserId: request.adminUser!.id,
           reason: parsed.data.reason,
         }),
