@@ -408,6 +408,9 @@ export const DEFAULT_ADMIN_VIEWS: Record<string, string[]> = {
     'POST /admin/users/:id/host-stream-suspension/clear',
     'GET /admin/live-streams/active',
     'POST /admin/live-streams/:streamRef/stop',
+    // Party rooms monitor (seat grid, timed-seat counters) + remove / mute from seat.
+    'GET /admin/live-streams/:streamRef/party',
+    'POST /admin/live-streams/:streamRef/party/seat-action',
     'GET /admin/users/:id/live-streams/active',
     'POST /admin/users/:id/live-streams/:streamRef/stop',
     'GET /admin/restrictions',

@@ -4,6 +4,7 @@ import { normalHostRewardService } from './normal-host-reward.service'
 import { royalHostRewardService } from './royal-host-reward.service'
 import { livestreamRewardService, effectiveSecondsForSession } from './livestream-reward.service'
 import { liveStreamRepository } from '../repositories/liveStream.repository'
+import { partySeatTimeRepository } from '../repositories/partySeatTime.repository'
 import { rewardClaimsRepository } from '../repositories/rewardClaims.repository'
 import { TYPE_LABEL } from './rewardClaims.service'
 import { hasRoyalHostTag } from '../utils/royalHostTag'
@@ -93,6 +94,8 @@ export const adminUserRewardsOverviewService = {
       thisWeek,
       claims,
       deductions,
+      partyToday,
+      partyWeekDays,
     ] = await Promise.all([
       normalHostRewardService.getStatus(userId),
       royalHostRewardService.getStatus(userId),
@@ -101,6 +104,9 @@ export const adminUserRewardsOverviewService = {
       buildTimingWindow(userId, weekStart, weekEnd),
       rewardClaimsRepository.listClaimsForUsers({ userIds: [userId] }),
       rewardClaimsRepository.listDeductionsForUsers({ userIds: [userId] }),
+      // Party timed-seat time (counts toward the Normal Host basic reward only).
+      partySeatTimeRepository.secondsForUserOnDay(userId, dayStart).catch(() => 0),
+      partySeatTimeRepository.dailyForUserInRange(userId, weekStart, weekEnd).catch(() => []),
     ])
 
     const reversedIds = await rewardClaimsRepository.findReversedLedgerEntryIds([
@@ -127,6 +133,20 @@ export const adminUserRewardsOverviewService = {
           weekStart: weekStart.toISOString(),
           weekEnd: weekEnd.toISOString(),
           ...thisWeek,
+        },
+      },
+      // Additive (party rooms): timed-seat seconds. Today includes the open interval up to its
+      // last verification; week days are written totals (today's row may lag by up to 10 min).
+      partySeatTiming: {
+        today: { date: utcDateString(dayStart), seconds: partyToday },
+        thisWeek: {
+          weekStart: weekStart.toISOString(),
+          weekEnd: weekEnd.toISOString(),
+          totalSeconds: partyWeekDays.reduce(
+            (sum, d) => sum + (d.date === utcDateString(dayStart) ? 0 : d.seconds),
+            partyToday,
+          ),
+          days: partyWeekDays,
         },
       },
       claimHistory: {

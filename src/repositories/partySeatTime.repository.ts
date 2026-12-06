@@ -50,4 +50,28 @@ export const partySeatTimeRepository = {
     ])
     return (row?.seconds ?? 0) + provisionalSeconds(open, dayStartUtc, dayEnd)
   },
+
+  /** Written seconds per UTC day in [fromDay, toDay) for one user (admin views). */
+  async dailyForUserInRange(
+    userId: string,
+    fromDayUtc: Date,
+    toDayUtc: Date,
+  ): Promise<Array<{ date: string; seconds: number }>> {
+    const rows = await prismaRead.partySeatDaily.findMany({
+      where: { userId, rewardDay: { gte: fromDayUtc, lt: toDayUtc } },
+      select: { rewardDay: true, seconds: true },
+      orderBy: { rewardDay: 'asc' },
+    })
+    return rows.map((r) => ({ date: r.rewardDay.toISOString().slice(0, 10), seconds: r.seconds }))
+  },
+
+  /** Written seconds today for many users (admin party monitor). */
+  async dailyForUsers(userIds: string[], dayStartUtc: Date): Promise<Map<string, number>> {
+    if (!userIds.length) return new Map()
+    const rows = await prismaRead.partySeatDaily.findMany({
+      where: { userId: { in: userIds }, rewardDay: dayStartUtc },
+      select: { userId: true, seconds: true },
+    })
+    return new Map(rows.map((r) => [r.userId, r.seconds]))
+  },
 }

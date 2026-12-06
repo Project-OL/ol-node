@@ -126,6 +126,14 @@ export function resolveAdminActivityDestination(
       resourceId: streamId,
     }
   }
+  if (actionType === 'ADMIN_PARTY_SEAT_ACTION') {
+    return {
+      label: streamId ? `Party ${streamId} seat action` : 'Party seat action',
+      targetUserId,
+      resourceType: 'live_stream',
+      resourceId: streamId,
+    }
+  }
   if (actionType === 'ADMIN_DEVICE_LOGOUT_ALL') {
     return {
       label: 'Logout all devices',
@@ -404,6 +412,7 @@ export const SEEDED_ADMIN_ACTIVITY_ACTION_TYPES = [
   'ADMIN_USER_RESTRICTION_APPLIED',
   'ADMIN_USER_RESTRICTION_CLEARED',
   'ADMIN_LIVE_STREAM_STOP_REQUESTED',
+  'ADMIN_PARTY_SEAT_ACTION',
   'ADMIN_HOST_STREAM_SUSPENSION_CLEARED',
   'ADMIN_LIVE_PHOTO_REMOVED',
   'ADMIN_AGENCY_APPROVED',
