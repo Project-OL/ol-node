@@ -26,6 +26,8 @@ const state = vi.hoisted(() => ({
     pointsAmountBigInt: 800n,
   },
   streamedSeconds: 2 * 3600,
+  /** party timed-seat seconds today (party rooms, basic reward only) */
+  partySeconds: 0,
   /** receiving keyed by window days, every window */
   earnings: new Map<number, bigint>(),
   dailyTiers: new Map<string, unknown>(),
@@ -94,6 +96,9 @@ vi.mock('../../src/services/livestream-reward.service', () => ({
 vi.mock('../../src/repositories/liveStream.repository', () => ({
   liveStreamRepository: { getSessionsForUserOnDate: async () => [{}] },
 }))
+vi.mock('../../src/repositories/partySeatTime.repository', () => ({
+  partySeatTimeRepository: { secondsForUserOnDay: async () => state.partySeconds },
+}))
 vi.mock('../../src/services/point-wallet.service', () => ({
   pointWalletService: {
     creditInTransaction: async (
@@ -120,6 +125,7 @@ beforeEach(() => {
   state.adminTags = []
   state.basicConfig = { ...state.basicConfig, enabled: true, requiredMinutes: 60 }
   state.streamedSeconds = 2 * 3600
+  state.partySeconds = 0
   state.earnings.clear()
   state.dailyTiers.clear()
   state.basicClaim = null
@@ -150,6 +156,8 @@ describe('Normal Host basic reward: status', () => {
     expect(s.basicReward).toEqual({
       requiredMinutes: 60,
       completedMinutes: 60,
+      liveMinutes: 120,
+      partySeatMinutes: 0,
       pointsAmount: '800',
       available: true,
       unlocked: true,
@@ -283,5 +291,54 @@ describe('Normal Host basic reward: claim', () => {
       'NORMAL_HOST_BASIC_REWARD',
       'NORMAL_HOST_REWARD',
     ])
+  })
+})
+
+describe('Normal Host basic reward: party timed-seat time (party rooms)', () => {
+  it('adds party timed-seat minutes to live minutes for the basic reward', async () => {
+    state.streamedSeconds = 40 * 60
+    state.partySeconds = 20 * 60
+
+    const s = await normalHostRewardService.getStatus(USER)
+
+    if (!s.eligible || s.hasTier) throw new Error('expected no tier')
+    expect(s.basicReward).toMatchObject({
+      completedMinutes: 60,
+      liveMinutes: 40,
+      partySeatMinutes: 20,
+      unlocked: true,
+    })
+    expect(s.streamedSecondsToday).toBe(40 * 60) // live-only figure is unchanged
+  })
+
+  it('party time alone can unlock it; the claim records the combined seconds', async () => {
+    state.streamedSeconds = 0
+    state.partySeconds = 61 * 60
+
+    await normalHostRewardService.claimBasicReward(USER)
+
+    expect(state.basicInserts[0]).toMatchObject({ streamedSeconds: 61 * 60 })
+  })
+
+  it('still refuses when live + party is short', async () => {
+    state.streamedSeconds = 30 * 60
+    state.partySeconds = 29 * 60
+
+    await expect(normalHostRewardService.claimBasicReward(USER)).rejects.toMatchObject({
+      code: 'NORMAL_HOST_BASIC_HOURS_NOT_MET',
+      details: { requiredMinutes: 60, completedMinutes: 59 },
+    })
+  })
+
+  it('party time never opens tier hour slots', async () => {
+    state.earnings.set(30, 150_000n)
+    state.streamedSeconds = 0
+    state.partySeconds = 3 * 3600
+
+    const s = await normalHostRewardService.getStatus(USER)
+
+    if (!s.eligible || !s.hasTier) throw new Error('expected a tier')
+    expect(s.streamedSecondsToday).toBe(0)
+    await expect(normalHostRewardService.claimReward(USER, 1)).rejects.toBeTruthy()
   })
 })
