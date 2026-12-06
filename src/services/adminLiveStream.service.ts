@@ -47,6 +47,8 @@ export type AdminLiveStreamRow = {
   status: string
   startedAt: string | null
   isLive: boolean
+  /** VIDEO | PARTY (live_streams rows); null for host_live_session-only rows. Additive. */
+  roomType?: string | null
 }
 
 /** Redis keys owned by the livestream process (shared Redis). Cleared here so we do not need Live-server changes. */
@@ -67,6 +69,12 @@ function liveRoomRedisKeys(roomId: string, dbId: string | null, hostUserId: stri
     `stream:mic_permission:${roomId}`,
     `stream:chat_permission:${roomId}`,
     `stream:chat_cleared:${roomId}`,
+    // Party rooms (Live-server src/party). `party:user_seat:<uid>` pointers to this room go stale
+    // and Live-server treats a pointer whose room state is gone as free; its reconciler drops the
+    // room from `party:live` and cancels nothing else (seat timers find no state and do nothing).
+    `party:state:${roomId}`,
+    `party:conns:${roomId}`,
+    `party:lk_miss:${roomId}`,
   ]
 }
 
@@ -200,6 +208,7 @@ export const adminLiveStreamService = {
         status: s.isLive ? 'LIVE' : 'ENDED',
         startedAt: s.startedAt?.toISOString() ?? null,
         isLive: s.isLive,
+        roomType: s.roomType,
       })
     }
 
@@ -282,6 +291,7 @@ export const adminLiveStreamService = {
       status: 'LIVE',
       startedAt: s.startedAt?.toISOString() ?? null,
       isLive: true,
+      roomType: s.roomType,
       hostUserId: s.userId,
       host: mapHostBrief(s.user),
     }))

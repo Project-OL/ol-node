@@ -289,7 +289,8 @@ export const agencyDashboardRepository = {
           INNER JOIN agency_hosts ah
             ON ls.user_id::text = ah.host_user_id::text
            AND ah.agency_user_id = ${agencyUserId}::uuid
-          WHERE ls.started_at IS NOT NULL
+          WHERE ls.room_type = 'VIDEO'
+            AND ls.started_at IS NOT NULL
             AND ls.ended_at IS NOT NULL
             AND ls.ended_at > ls.started_at
             AND ls.started_at >= ah.joined_at
@@ -409,6 +410,7 @@ export const agencyDashboardRepository = {
           ON ls.user_id::text = ah.host_user_id::text
          AND ah.agency_user_id = ${agencyUserId}::uuid
         WHERE ls.user_id::text = ade.host_user_id::text
+          AND ls.room_type = 'VIDEO'
           AND ls.started_at IS NOT NULL
           AND ls.ended_at IS NOT NULL
           AND ls.ended_at > ls.started_at
@@ -516,6 +518,7 @@ export const agencyDashboardRepository = {
             ON ls.user_id::text = ah.host_user_id::text
            AND ah.agency_user_id = ${agencyUserId}::uuid
           WHERE ls.user_id::text = ${hostUserId}
+            AND ls.room_type = 'VIDEO'
             AND ls.started_at IS NOT NULL
             AND ls.ended_at IS NOT NULL
             AND ls.ended_at > ls.started_at

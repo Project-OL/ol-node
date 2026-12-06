@@ -78,7 +78,7 @@ export async function computeDay(day: string): Promise<Row[]> {
     ),
     db.$queryRawUnsafe<{ n: bigint; hosts: bigint; secs: bigint }[]>(
       `select count(*)::bigint n, count(distinct user_id)::bigint hosts, coalesce(sum(effective_duration_seconds), 0)::bigint secs
-         from live_streams where started_at >= $1 and started_at < $2`,
+         from live_streams where room_type = 'VIDEO' and started_at >= $1 and started_at < $2`,
       from,
       to,
     ),

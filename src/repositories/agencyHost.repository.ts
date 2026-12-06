@@ -1,6 +1,7 @@
 import { Prisma, type AgencyHostHistoryReason } from '@prisma/client'
 import { prismaRead } from '../config/database'
 import { addUtcDays } from '../utils/datetime'
+import { videoRoomsOnly } from '../utils/live-room-type'
 
 export const agencyHostRepository = {
   async insertHost(
@@ -239,6 +240,7 @@ export const agencyHostRepository = {
     const streams = await prismaRead.liveStream.findMany({
       where: {
         userId: { in: hostUserIds },
+        ...videoRoomsOnly, // party rooms are not live hours
         startedAt: {
           not: null,
           ...(fromAt ? { gte: fromAt } : {}),
