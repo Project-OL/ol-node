@@ -157,6 +157,7 @@ export const adminUserDetailRepository = {
       ), 0) AS total
       FROM live_streams
       WHERE user_id = ${userId}::uuid
+        AND room_type = 'VIDEO'
         AND ended_at >= ${start}
         AND ended_at < ${end}
     `

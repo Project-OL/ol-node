@@ -2968,6 +2968,11 @@ model LiveStream {
   effectiveDurationSeconds Int       @default(0) @map("effective_duration_seconds")
   /// Why the stream ended (Live-server reason, e.g. MANUAL_USER_END, NO_LIVEKIT_HOST). Null before 2026-10-26.
   endReason                String?   @map("end_reason") @db.VarChar(64)
+  /// VIDEO (live stream) or PARTY (audio party room, docs/context/PARTY_ROOM_PLAN.md). Party rows are
+  /// never video live hours: every live-hours reader filters roomType = VIDEO.
+  roomType                 String    @default("VIDEO") @map("room_type") @db.VarChar(16)
+  /// Party seats incl. the host's (12); null for VIDEO.
+  seatCount                Int?      @map("seat_count") @db.SmallInt
   createdAt                DateTime  @default(now()) @map("created_at")
   updatedAt                DateTime  @updatedAt @map("updated_at")
 
@@ -2976,6 +2981,7 @@ model LiveStream {
   @@index([userId])
   @@index([isLive])
   @@index([userId, startedAt])
+  @@index([isLive, roomType], map: "live_streams_is_live_room_type_idx")
   @@map("live_streams")
 }
 
