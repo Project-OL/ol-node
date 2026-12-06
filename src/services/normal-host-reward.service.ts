@@ -4,6 +4,7 @@ import { AppError } from '../middlewares/errorHandler'
 import { pointWalletService } from './point-wallet.service'
 import { walletService } from './wallet.service'
 import { liveStreamRepository } from '../repositories/liveStream.repository'
+import { partySeatTimeRepository } from '../repositories/partySeatTime.repository'
 import {
   normalHostRewardRepository,
   type NormalHostDailyTierInsert,
@@ -69,8 +70,15 @@ export type NormalHostTierListItemDto = {
  */
 export type NormalHostBasicRewardDto = {
   requiredMinutes: number
-  /** Effective live minutes today, capped at `requiredMinutes`. */
+  /**
+   * Qualifying minutes today, capped at `requiredMinutes`: effective live minutes plus party
+   * timed-seat minutes (seats 2–4, face-verified female, mic unmuted). Basic reward only.
+   */
   completedMinutes: number
+  /** Uncapped effective live (video) minutes today. Additive (party rooms). */
+  liveMinutes: number
+  /** Uncapped party timed-seat minutes today. Additive (party rooms). */
+  partySeatMinutes: number
   /** The amount paid once claimed; before that, the amount a claim would pay now. */
   pointsAmount: string
   /** False once the host has a tier today: the tier slots take over. */
@@ -225,17 +233,33 @@ function buildTierList(tiers: NormalHostTierBigInt[]): NormalHostTierListItemDto
   }))
 }
 
+/**
+ * Basic reward input: live seconds + party timed-seat seconds (owner rule R8). Only the basic
+ * reward uses this; tier slots, Royal Host and the 7-day livestream reward stay live-only.
+ */
+async function partySeatSecondsToday(userId: string, dayStartUtc: Date): Promise<number> {
+  try {
+    return await partySeatTimeRepository.secondsForUserOnDay(userId, dayStartUtc)
+  } catch {
+    return 0 // party time must never break the live reward
+  }
+}
+
 function buildBasicReward(
   config: NormalHostBasicRewardEffectiveConfig,
   claim: { pointsAmount: bigint; claimedAt: Date } | null,
   hasTier: boolean,
-  secondsToday: number,
+  liveSeconds: number,
+  partySeconds = 0,
 ): NormalHostBasicRewardDto | null {
   if (!config.enabled) return null
   const available = !hasTier
+  const secondsToday = liveSeconds + partySeconds
   return {
     requiredMinutes: config.requiredMinutes,
     completedMinutes: Math.min(config.requiredMinutes, Math.floor(secondsToday / 60)),
+    liveMinutes: Math.floor(liveSeconds / 60),
+    partySeatMinutes: Math.floor(partySeconds / 60),
     pointsAmount: (claim?.pointsAmount ?? config.pointsAmountBigInt).toString(),
     available,
     unlocked: available && secondsToday >= config.requiredMinutes * 60,
@@ -407,7 +431,7 @@ export const normalHostRewardService = {
     const nextEvaluation = addUtcDays(rewardDate, 1)
     // Tier = higher of today's 00:00 floor and the tier reached so far today (window
     // 00:00 UTC N days back → now), so it can rise during the day but never fall.
-    const [secondsToday, earningsByWindow, claims, dayFloor, basicClaim] = await Promise.all([
+    const [secondsToday, earningsByWindow, claims, dayFloor, basicClaim, partySeconds] = await Promise.all([
       streamedSecondsToday(userId, rewardDate),
       computeEarningsByWindow(userId, config.tiersBigInt, now),
       normalHostRewardRepository.getClaimsForDate(userId, rewardDate),
@@ -415,12 +439,13 @@ export const normalHostRewardService = {
       basicConfig.enabled
         ? normalHostRewardRepository.getBasicClaimForDate(userId, rewardDate)
         : Promise.resolve(null),
+      basicConfig.enabled ? partySeatSecondsToday(userId, rewardDate) : Promise.resolve(0),
     ])
     const currentTier = higherTier(
       dayFloor,
       resolveCurrentTier(config.tiersBigInt, earningsByWindow),
     )
-    const basicReward = buildBasicReward(basicConfig, basicClaim, !!currentTier, secondsToday)
+    const basicReward = buildBasicReward(basicConfig, basicClaim, !!currentTier, secondsToday, partySeconds)
     const evaluation = {
       tierEvaluatedAt: rewardDate.toISOString(),
       nextEvaluationAt: nextEvaluation.toISOString(),
@@ -652,12 +677,14 @@ export const normalHostRewardService = {
       )
     }
     const { requiredMinutes } = basicConfig
-    if (secondsToday < requiredMinutes * 60) {
+    const partySeconds = await partySeatSecondsToday(userId, rewardDate)
+    const basicSeconds = secondsToday + partySeconds
+    if (basicSeconds < requiredMinutes * 60) {
       throw new AppError(
         403,
         `Go live for ${formatLiveDuration(requiredMinutes)} today to claim this reward`,
         'NORMAL_HOST_BASIC_HOURS_NOT_MET',
-        { requiredMinutes, completedMinutes: Math.floor(secondsToday / 60) },
+        { requiredMinutes, completedMinutes: Math.floor(basicSeconds / 60) },
       )
     }
 
@@ -685,7 +712,12 @@ export const normalHostRewardService = {
               {
                 idempotencyKey,
                 description: 'Normal Host daily basic reward',
-                metadata: { rewardDate: rewardDateStr, requiredMinutes },
+                metadata: {
+                  rewardDate: rewardDateStr,
+                  requiredMinutes,
+                  liveSeconds: secondsToday,
+                  partySeatSeconds: partySeconds,
+                },
                 applyLivestreamLevel: false,
               },
             )
@@ -696,7 +728,9 @@ export const normalHostRewardService = {
                 rewardDate,
                 pointsAmount,
                 requiredMinutes,
-                streamedSeconds: secondsToday,
+                // Qualifying seconds at claim time (live + party timed seat); the split is in
+                // the ledger entry metadata.
+                streamedSeconds: basicSeconds,
                 ledgerEntryId: credit.ledgerEntryId,
               },
               tx,
