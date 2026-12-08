@@ -141,10 +141,35 @@ export const HOST_INVITATION_TASKS: readonly HostInvitationTask[] = Object.freez
 
 export const HOST_INVITATION_TASK_KEYS = HOST_INVITATION_TASKS.map((t) => t.key)
 
+/** Default total per invitee (the spec's $20). The live total follows admin overrides. */
 export const HOST_INVITATION_MAX_REWARD_POINTS = HOST_INVITATION_TASKS.reduce(
   (sum, t) => sum + t.rewardPoints,
   0n,
 )
+
+/** Per-task reward bounds an admin may set (points; 10,000 = $1). */
+export const HOST_INVITATION_REWARD_MIN_POINTS = 1n
+export const HOST_INVITATION_REWARD_MAX_POINTS = 10_000_000n
+
+/**
+ * The task table with admin reward overrides applied (`host_invitation_config.task_rewards`,
+ * task key → points). Unknown keys are ignored; missing keys keep the code default. Only the
+ * reward changes: targets, order and keys are fixed. An override applies to payouts made after
+ * it is saved; a task already paid keeps the amount it was paid.
+ */
+export function tasksWithRewards(
+  overrides?: Readonly<Record<string, bigint>> | null,
+): readonly HostInvitationTask[] {
+  if (!overrides || Object.keys(overrides).length === 0) return HOST_INVITATION_TASKS
+  return HOST_INVITATION_TASKS.map((t) => {
+    const v = overrides[t.key]
+    return v !== undefined && v > 0n ? { ...t, rewardPoints: v } : t
+  })
+}
+
+export function totalRewardPoints(tasks: readonly HostInvitationTask[]): bigint {
+  return tasks.reduce((sum, t) => sum + t.rewardPoints, 0n)
+}
 
 /** Point ledger tx types that count as "receiving" (paid gifts in live / lucky / video call /
  * chat, and per-minute video-call charges). Platform rewards are separate tx types. */
@@ -180,8 +205,9 @@ export function isTaskReached(task: HostInvitationTask, p: HostInvitationProgres
 export function dueTasks(
   p: HostInvitationProgress,
   paidTaskKeys: ReadonlySet<string>,
+  tasks: readonly HostInvitationTask[] = HOST_INVITATION_TASKS,
 ): HostInvitationTask[] {
-  return HOST_INVITATION_TASKS.filter((t) => !paidTaskKeys.has(t.key) && isTaskReached(t, p))
+  return tasks.filter((t) => !paidTaskKeys.has(t.key) && isTaskReached(t, p))
 }
 
 export type HostInvitationTaskView = {
@@ -206,12 +232,16 @@ export type HostInvitationTaskView = {
   ledgerEntryId: string | null
 }
 
-/** Per-task view for the app / admin: stage progress, remaining, credited state. */
+/**
+ * Per-task view for the app / admin: stage progress, remaining, credited state.
+ * `rewardPoints` = what was actually paid for a credited task, else the current reward.
+ */
 export function buildTaskViews(
   p: HostInvitationProgress,
-  paid: ReadonlyMap<string, { paidAt: Date; ledgerEntryId: string }>,
+  paid: ReadonlyMap<string, { paidAt: Date; ledgerEntryId: string; pointsAmount?: bigint }>,
+  tasks: readonly HostInvitationTask[] = HOST_INVITATION_TASKS,
 ): HostInvitationTaskView[] {
-  return HOST_INVITATION_TASKS.map((t) => {
+  return tasks.map((t) => {
     const value = progressValueFor(t, p)
     const stageStart = t.cumulativeTarget - t.stageSize
     const raw = value - stageStart
@@ -225,7 +255,7 @@ export function buildTaskViews(
       kind: t.kind,
       label: t.label,
       unit: t.kind === 'LIVE' ? 'seconds' : t.kind === 'RECEIVE' ? 'points' : 'boolean',
-      rewardPoints: t.rewardPoints.toString(),
+      rewardPoints: (paidRow?.pointsAmount ?? t.rewardPoints).toString(),
       stageSize: t.stageSize.toString(),
       cumulativeTarget: t.cumulativeTarget.toString(),
       stageProgress: stageProgress.toString(),

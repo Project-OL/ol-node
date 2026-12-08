@@ -23,7 +23,7 @@ import {
   type HostInvitationProgress,
 } from '../config/host-invitation'
 import { hostInvitationRepository } from '../repositories/hostInvitation.repository'
-import { hostInvitationConfigService } from './hostInvitationConfig.service'
+import { hostInvitationConfigService, tasksForConfig } from './hostInvitationConfig.service'
 import { pointWalletService } from './point-wallet.service'
 import { walletService } from './wallet.service'
 import {
@@ -101,6 +101,8 @@ export const hostInvitationEvaluatorService = {
   async evaluate(inviteeUserId: string): Promise<HostInvitationEvaluation> {
     const config = await hostInvitationConfigService.getConfigFresh()
     if (!config.enabled) return { outcome: 'disabled' }
+    // Admin-set reward per task, as of now (a task already paid keeps its paid amount).
+    const tasks = tasksForConfig(config)
 
     const inv = await hostInvitationRepository.findByInvitee(inviteeUserId)
     if (!inv) {
@@ -129,7 +131,7 @@ export const hostInvitationEvaluatorService = {
     const paidRows = await hostInvitationRepository.paidRewards(inviteeUserId)
     const paidBefore = new Set(paidRows.map((r) => r.task))
     const progress = await computeProgress(inv, paidBefore, config.liveDailyCapMinutes)
-    const due = dueTasks(progress, paidBefore)
+    const due = dueTasks(progress, paidBefore, tasks)
 
     // Anti-fraud, re-checked before any payout: inviter and invitee must never have used the
     // same device (any account link, device record or session, by any login method). Skipped
@@ -176,7 +178,7 @@ export const hostInvitationEvaluatorService = {
             liveSecondsCapped: maxBig(progress.liveSecondsCapped, current.liveSecondsCapped),
             receivedPoints: maxBig(progress.receivedPoints, current.receivedPoints),
           }
-          const toPay = dueTasks(effective, paidKeys)
+          const toPay = dueTasks(effective, paidKeys, tasks)
 
           let newPoints = 0n
           for (const task of toPay) {

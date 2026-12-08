@@ -3,8 +3,11 @@ import { authenticateAdmin } from '../../middlewares/adminAuth.middleware'
 import { AppError } from '../../middlewares/errorHandler'
 import {
   HostInvitationAdminActionSchema,
+  HostInvitationAdminListQuerySchema,
   HostInvitationConfigUpdateSchema,
   HostInvitationListQuerySchema,
+  HostInvitationRangeQuerySchema,
+  HostInvitationTopInvitersQuerySchema,
 } from '../../models/hostInvitation.schemas'
 import { hostInvitationService } from '../../services/host-invitation.service'
 import { hostInvitationConfigService } from '../../services/hostInvitationConfig.service'
@@ -16,6 +19,9 @@ const preAuth = [authenticateAdmin]
 /**
  * Host Invitation Bonus admin routes (prefix /admin). Docs: docs/flow-md/host-invitation-flow.md
  *
+ * GET  /admin/host-invitations/overview                    platform totals (Host Invitations page)
+ * GET  /admin/host-invitations/top-inviters                inviter ranking (points / invited / ineligible)
+ * GET  /admin/host-invitations                             every invitation, filters + paging
  * GET  /admin/users/:userId/host-invitations              user-detail "Invitations" tab
  * POST /admin/host-invitations/:inviteeUserId/void        stop further payouts
  * POST /admin/host-invitations/:inviteeUserId/reinstate   back to ACTIVE (overrides device rule)
@@ -23,6 +29,54 @@ const preAuth = [authenticateAdmin]
  * GET|PUT /admin/system-settings/host-invitation          on/off + live minutes per day
  */
 export default async function adminHostInvitationRoutes(app: FastifyInstance) {
+  app.get(
+    '/host-invitations/overview',
+    {
+      preHandler: preAuth,
+      schema: {
+        tags: ['Admin', 'Rewards'],
+        description:
+          'Host Invitation Bonus platform totals: invitations by status, flagged by reason, points paid (all time + range), current config.',
+      },
+    },
+    async (request, reply) => {
+      const range = HostInvitationRangeQuerySchema.parse(request.query ?? {})
+      return reply.send(await hostInvitationService.adminOverview(range))
+    },
+  )
+
+  app.get(
+    '/host-invitations/top-inviters',
+    {
+      preHandler: preAuth,
+      schema: {
+        tags: ['Admin', 'Rewards'],
+        description:
+          'Inviters ranked by points earned, invitees, or ineligible invitees (fraud signal), optionally in a date range.',
+      },
+    },
+    async (request, reply) => {
+      const query = HostInvitationTopInvitersQuerySchema.parse(request.query ?? {})
+      return reply.send(await hostInvitationService.adminTopInviters(query))
+    },
+  )
+
+  app.get(
+    '/host-invitations',
+    {
+      preHandler: preAuth,
+      schema: {
+        tags: ['Admin', 'Rewards'],
+        description:
+          'Every Host Invitation (newest first): filter by status, reason, inviter / invitee (public id or UUID), bound date range.',
+      },
+    },
+    async (request, reply) => {
+      const query = HostInvitationAdminListQuerySchema.parse(request.query ?? {})
+      return reply.send(await hostInvitationService.adminListAll(query))
+    },
+  )
+
   app.get<{ Params: { userId: string } }>(
     '/users/:userId/host-invitations',
     {
@@ -107,7 +161,15 @@ export default async function adminHostInvitationRoutes(app: FastifyInstance) {
     const result = await hostInvitationConfigService.updateConfig(adminUserId, body)
     auditService.logAdminFromRequest(request, {
       actionType: 'ADMIN_SYSTEM_SETTINGS_UPDATED',
-      actionDetails: { settingKey: 'host-invitation', ...body },
+      actionDetails: {
+        settingKey: 'host-invitation',
+        enabled: body.enabled,
+        liveDailyCapMinutes: body.liveDailyCapMinutes,
+        // BigInt is not JSON: log the before/after reward table as strings.
+        ...(body.taskRewards
+          ? { taskRewardsBefore: before.taskRewards, taskRewardsAfter: result.taskRewards }
+          : {}),
+      },
     })
     // Switched on: pay any backlog now instead of waiting for the 03:00 IST sweep.
     if (!before.enabled && result.enabled) {

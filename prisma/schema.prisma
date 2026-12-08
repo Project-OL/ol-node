@@ -1559,6 +1559,9 @@ model HostInvitationConfig {
   enabled             Boolean @default(false)
   /// Live minutes counted per UTC day toward the live-hour tasks.
   liveDailyCapMinutes Int     @default(180) @map("live_daily_cap_minutes")
+  /// Admin reward overrides: { "<task key>": "<points>" }. Null / missing key = code default
+  /// (src/config/host-invitation.ts). Applies to payouts made after it is saved.
+  taskRewards         Json?   @map("task_rewards")
 
   updatedAt        DateTime @updatedAt @map("updated_at")
   updatedByAdminId String?  @map("updated_by_admin_id")
