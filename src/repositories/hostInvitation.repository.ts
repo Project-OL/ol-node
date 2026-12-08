@@ -221,6 +221,214 @@ export const hostInvitationRepository = {
     return rows[0]?.total ?? 0n
   },
 
+  /**
+   * Live "earnings" for a page of invitees: the same receiving definition as the tasks (gift /
+   * lucky / call credits), each counted since that invitee's own `since` (signup / bound_at).
+   * Unlike the stored snapshot it keeps growing after the receiving tasks are all paid.
+   */
+  async receivedPointsForInvitees(
+    rows: Array<{ userId: string; since: Date }>,
+  ): Promise<Map<string, bigint>> {
+    const out = new Map<string, bigint>()
+    if (rows.length === 0) return out
+    const ids = rows.map((r) => r.userId)
+    const sinces = rows.map((r) => r.since)
+    const types = [...HOST_INVITATION_RECEIVING_TX_TYPES]
+    const result = await prismaRead.$queryRaw<Array<{ user_id: string; total: bigint }>>`
+      WITH inv AS (
+        SELECT * FROM unnest(${ids}::uuid[], ${sinces}::timestamp[]) AS t(user_id, since)
+      )
+      SELECT inv.user_id::text AS user_id, COALESCE(SUM(ple.amount), 0)::bigint AS total
+      FROM inv
+      JOIN wallets w ON w.user_id = inv.user_id AND w.currency_type = 'POINT'
+      JOIN point_ledger_entries ple ON ple.wallet_id = w.id
+        AND ple.direction = 'CREDIT'
+        AND ple.tx_type = ANY(${types}::"PointTxType"[])
+        AND ple.created_at >= inv.since
+      GROUP BY inv.user_id
+    `
+    for (const r of result) out.set(r.user_id, r.total)
+    return out
+  },
+
+  /**
+   * Admin, platform-wide: every invitation, newest first, with filters. Keyset on
+   * (bound_at, invitee_user_id); returns limit + 1 rows.
+   */
+  async listAllForAdmin(opts: {
+    limit: number
+    cursor?: { boundAt: Date; inviteeUserId: string }
+    status?: HostInvitationStatus
+    reason?: string
+    inviterUserId?: string
+    inviteeUserId?: string
+    from?: Date
+    to?: Date
+  }) {
+    const where: Prisma.HostInvitationWhereInput = {
+      ...(opts.status ? { status: opts.status } : {}),
+      ...(opts.reason ? { statusReason: opts.reason } : {}),
+      ...(opts.inviterUserId ? { inviterUserId: opts.inviterUserId } : {}),
+      ...(opts.inviteeUserId ? { inviteeUserId: opts.inviteeUserId } : {}),
+      ...(opts.from || opts.to
+        ? {
+            boundAt: {
+              ...(opts.from ? { gte: opts.from } : {}),
+              ...(opts.to ? { lt: opts.to } : {}),
+            },
+          }
+        : {}),
+    }
+    const c = opts.cursor
+    const after: Prisma.HostInvitationWhereInput = c
+      ? {
+          OR: [
+            { boundAt: { lt: c.boundAt } },
+            { boundAt: c.boundAt, inviteeUserId: { lt: c.inviteeUserId } },
+          ],
+        }
+      : {}
+    const userCard = {
+      select: {
+        id: true,
+        username: true,
+        firstName: true,
+        lastName: true,
+        publicId: true,
+        defaultPublicId: true,
+        avatarUrl: true,
+        status: true,
+      },
+    } as const
+    return prismaRead.hostInvitation.findMany({
+      where: { AND: [where, after] },
+      orderBy: [{ boundAt: 'desc' }, { inviteeUserId: 'desc' }],
+      take: opts.limit + 1,
+      include: { invitee: userCard, inviter: userCard },
+    })
+  },
+
+  /** Admin overview: counts by status and by ineligible/void reason, points paid (all time and in range). */
+  async overviewForAdmin(range: { from?: Date; to?: Date }) {
+    const bound =
+      range.from || range.to
+        ? {
+            boundAt: {
+              ...(range.from ? { gte: range.from } : {}),
+              ...(range.to ? { lt: range.to } : {}),
+            },
+          }
+        : {}
+    const paidRange =
+      range.from || range.to
+        ? {
+            paidAt: {
+              ...(range.from ? { gte: range.from } : {}),
+              ...(range.to ? { lt: range.to } : {}),
+            },
+          }
+        : {}
+    const [byStatus, byReason, paidAll, paidInRange, inviters] = await Promise.all([
+      prismaRead.hostInvitation.groupBy({ by: ['status'], where: bound, _count: { _all: true } }),
+      prismaRead.hostInvitation.groupBy({
+        by: ['statusReason'],
+        where: { ...bound, status: { in: ['INELIGIBLE', 'VOID'] } },
+        _count: { _all: true },
+      }),
+      prismaRead.hostInvitationReward.aggregate({
+        _sum: { pointsAmount: true },
+        _count: { _all: true },
+      }),
+      prismaRead.hostInvitationReward.aggregate({
+        where: paidRange,
+        _sum: { pointsAmount: true },
+        _count: { _all: true },
+      }),
+      prismaRead.hostInvitation.findMany({
+        where: bound,
+        distinct: ['inviterUserId'],
+        select: { inviterUserId: true },
+      }),
+    ])
+    const counts: Record<HostInvitationStatus, number> = {
+      ACTIVE: 0,
+      COMPLETED: 0,
+      INELIGIBLE: 0,
+      VOID: 0,
+    }
+    for (const r of byStatus) counts[r.status] = r._count._all
+    return {
+      counts,
+      total: Object.values(counts).reduce((a, b) => a + b, 0),
+      inviters: inviters.length,
+      reasons: byReason.map((r) => ({ reason: r.statusReason ?? 'UNKNOWN', count: r._count._all })),
+      paidAll: { rewards: paidAll._count._all, points: paidAll._sum.pointsAmount ?? 0n },
+      paidInRange: {
+        rewards: paidInRange._count._all,
+        points: paidInRange._sum.pointsAmount ?? 0n,
+      },
+    }
+  },
+
+  /**
+   * Admin: inviters ranked by points earned, invitees, or ineligible invitees (fraud signal).
+   * Invitation counts use invitations bound in the range; points use rewards paid in the range.
+   */
+  async topInvitersForAdmin(opts: {
+    sort: 'points' | 'invited' | 'ineligible'
+    limit: number
+    from?: Date
+    to?: Date
+  }) {
+    const from = opts.from ?? new Date(0)
+    const to = opts.to ?? new Date('9999-01-01T00:00:00Z')
+    const order =
+      opts.sort === 'invited'
+        ? Prisma.sql`invited DESC, points_paid DESC`
+        : opts.sort === 'ineligible'
+          ? Prisma.sql`ineligible DESC, invited DESC`
+          : Prisma.sql`points_paid DESC, invited DESC`
+    return prismaRead.$queryRaw<
+      Array<{
+        inviter_user_id: string
+        invited: number
+        active: number
+        completed: number
+        ineligible: number
+        voided: number
+        points_paid: bigint
+        rewards_paid: number
+      }>
+    >`
+      WITH inv AS (
+        SELECT inviter_user_id,
+          COUNT(*)::int AS invited,
+          COUNT(*) FILTER (WHERE status = 'ACTIVE')::int AS active,
+          COUNT(*) FILTER (WHERE status = 'COMPLETED')::int AS completed,
+          COUNT(*) FILTER (WHERE status = 'INELIGIBLE')::int AS ineligible,
+          COUNT(*) FILTER (WHERE status = 'VOID')::int AS voided
+        FROM host_invitations
+        WHERE bound_at >= ${from} AND bound_at < ${to}
+        GROUP BY inviter_user_id
+      ), paid AS (
+        SELECT inviter_user_id, SUM(points_amount)::bigint AS points_paid,
+          COUNT(*)::int AS rewards_paid
+        FROM host_invitation_rewards
+        WHERE paid_at >= ${from} AND paid_at < ${to}
+        GROUP BY inviter_user_id
+      )
+      SELECT COALESCE(inv.inviter_user_id, paid.inviter_user_id)::text AS inviter_user_id,
+        COALESCE(inv.invited, 0) AS invited, COALESCE(inv.active, 0) AS active,
+        COALESCE(inv.completed, 0) AS completed, COALESCE(inv.ineligible, 0) AS ineligible,
+        COALESCE(inv.voided, 0) AS voided,
+        COALESCE(paid.points_paid, 0)::bigint AS points_paid,
+        COALESCE(paid.rewards_paid, 0) AS rewards_paid
+      FROM inv FULL OUTER JOIN paid ON paid.inviter_user_id = inv.inviter_user_id
+      ORDER BY ${order}, inviter_user_id
+      LIMIT ${opts.limit}
+    `
+  },
+
   async updateSnapshot(
     inviteeUserId: string,
     data: {

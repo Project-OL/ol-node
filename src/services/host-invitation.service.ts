@@ -6,20 +6,25 @@
 import type { HostInvitationStatus } from '@prisma/client'
 import { prismaRead } from '../config/database'
 import {
-  HOST_INVITATION_MAX_REWARD_POINTS,
-  HOST_INVITATION_TASKS,
   buildTaskViews,
+  type HostInvitationTask,
   type HostInvitationTaskView,
 } from '../config/host-invitation'
 import { AppError } from '../middlewares/errorHandler'
-import { InviteCodeSchema, type HostInvitationListSort } from '../models/hostInvitation.schemas'
+import {
+  InviteCodeSchema,
+  type HostInvitationAdminListQuery,
+  type HostInvitationListSort,
+  type HostInvitationRangeQuery,
+  type HostInvitationTopInvitersQuery,
+} from '../models/hostInvitation.schemas'
 import {
   enqueueHostInvitationEvaluation,
   clearHostInvitationPending,
   markHostInvitationPending,
 } from '../queues/host-invitation.queue'
 import { hostInvitationRepository } from '../repositories/hostInvitation.repository'
-import { hostInvitationConfigService } from './hostInvitationConfig.service'
+import { hostInvitationConfigService, tasksForConfig } from './hostInvitationConfig.service'
 import { buildUserDisplayName } from '../utils/user-display'
 import { rootLogger } from '../utils/rootLogger'
 
@@ -53,6 +58,15 @@ async function resolveInviter(rawCode: string, selfUserId: string) {
     throw new AppError(400, 'Invite code not found', 'INVALID_INVITE_CODE')
   }
   return inviter
+}
+
+/** Admin filter value → user id: a public id (default / current / VIP) or a user UUID. */
+async function resolveUserRef(ref: string): Promise<string | null> {
+  const v = ref.trim()
+  if (/^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$/i.test(v)) return v
+  if (!/^\d{1,19}$/.test(v)) return null
+  const u = await hostInvitationRepository.findUserByInviteCode(BigInt(v))
+  return u?.id ?? null
 }
 
 async function inviterCard(userId: string): Promise<InviterCard | null> {
@@ -119,8 +133,16 @@ export type InviteeView = {
   evaluatedAt: string | null
   progress: { faceVerified: boolean; liveSecondsCapped: string; receivedPoints: string }
   rewardsPaidCount: number
+  /** Rewards the INVITER has earned from this invitee (points). */
   pointsCredited: string
+  /** Rewards still earnable from this invitee at the current task rewards (0 unless ACTIVE). */
   pointsPending: string
+  /**
+   * The INVITEE's own earnings since joining: receiving points (live / lucky / video-call /
+   * chat gifts + call minutes), the same definition as the receiving tasks, live (not capped
+   * at the last task's target).
+   */
+  earnings: string
   tasks: HostInvitationTaskView[]
 }
 
@@ -139,18 +161,28 @@ async function listInvitees(
     sort,
   })
   const page = rows.slice(0, query.limit)
-  const rewards = await hostInvitationRepository.paidRewardsForInvitees(
-    page.map((r) => r.inviteeUserId),
-  )
+  const [rewards, earnings, config] = await Promise.all([
+    hostInvitationRepository.paidRewardsForInvitees(page.map((r) => r.inviteeUserId)),
+    hostInvitationRepository.receivedPointsForInvitees(
+      page.map((r) => ({ userId: r.inviteeUserId, since: r.boundAt })),
+    ),
+    hostInvitationConfigService.getConfig(),
+  ])
+  const tasks = tasksForConfig(config)
   const items = page.map((r): InviteeView => {
+    const mine = rewards.filter((w) => w.inviteeUserId === r.inviteeUserId)
     const paid = new Map(
-      rewards
-        .filter((w) => w.inviteeUserId === r.inviteeUserId)
-        .map((w) => [w.task, { paidAt: w.paidAt, ledgerEntryId: w.ledgerEntryId }]),
+      mine.map((w) => [
+        w.task,
+        { paidAt: w.paidAt, ledgerEntryId: w.ledgerEntryId, pointsAmount: w.pointsAmount },
+      ]),
     )
-    const credited = rewards
-      .filter((w) => w.inviteeUserId === r.inviteeUserId)
-      .reduce((s, w) => s + w.pointsAmount, 0n)
+    const credited = mine.reduce((s, w) => s + w.pointsAmount, 0n)
+    const stillEarnable = tasks
+      .filter((t) => !paid.has(t.key))
+      .reduce((s, t) => s + t.rewardPoints, 0n)
+    // Never below the snapshot: the ledger read can lag the primary (read replica).
+    const earned = earnings.get(r.inviteeUserId) ?? 0n
     return {
       inviteeUserId: r.inviteeUserId,
       publicId: r.invitee.publicId.toString(),
@@ -168,8 +200,8 @@ async function listInvitees(
       rewardsPaidCount: paid.size,
       pointsCredited: credited.toString(),
       // Only an ACTIVE invitation can still earn; others have nothing pending.
-      pointsPending:
-        r.status === 'ACTIVE' ? (HOST_INVITATION_MAX_REWARD_POINTS - credited).toString() : '0',
+      pointsPending: r.status === 'ACTIVE' ? stillEarnable.toString() : '0',
+      earnings: (earned > r.receivedPoints ? earned : r.receivedPoints).toString(),
       tasks: buildTaskViews(
         {
           faceVerified: r.faceVerified,
@@ -177,6 +209,7 @@ async function listInvitees(
           receivedPoints: r.receivedPoints,
         },
         paid,
+        tasks,
       ),
     }
   })
@@ -187,8 +220,8 @@ async function listInvitees(
   }
 }
 
-function taskReference() {
-  return HOST_INVITATION_TASKS.map((t) => ({
+function taskReference(tasks: readonly HostInvitationTask[]) {
+  return tasks.map((t) => ({
     task: t.key,
     order: t.order,
     phase: t.phase,
@@ -292,7 +325,7 @@ export const hostInvitationService = {
       enabled: config.enabled,
       inviteCode: code,
       shareLink: shareLinkBase ? `${shareLinkBase.replace(/\/+$/, '')}/${code}` : null,
-      maxRewardPointsPerInvite: HOST_INVITATION_MAX_REWARD_POINTS.toString(),
+      maxRewardPointsPerInvite: config.maxRewardPointsPerInvite,
       liveDailyCapMinutes: config.liveDailyCapMinutes,
       totals: {
         invited: summary.total,
@@ -302,7 +335,7 @@ export const hostInvitationService = {
         rewardsPaid: summary.rewardsPaid,
         pointsEarned: summary.pointsEarned.toString(),
       },
-      tasks: taskReference(),
+      tasks: taskReference(tasksForConfig(config)),
     }
   },
 
@@ -317,11 +350,12 @@ export const hostInvitationService = {
 
   /** Admin user-detail "Invitations" tab: who invited this user + everyone they invited. */
   async getAdminUserInvitations(userId: string, query: ListQuery) {
-    const [user, invitedByRow, summary, page] = await Promise.all([
+    const [user, invitedByRow, summary, page, config] = await Promise.all([
       prismaRead.user.findUnique({ where: { id: userId }, select: { id: true } }),
       prismaRead.hostInvitation.findUnique({ where: { inviteeUserId: userId } }),
       hostInvitationRepository.summaryForInviter(userId),
       listInvitees(userId, query),
+      hostInvitationConfigService.getConfig(),
     ])
     if (!user) throw new AppError(404, 'User not found', 'USER_NOT_FOUND')
     const inviter = invitedByRow ? await inviterCard(invitedByRow.inviterUserId) : null
@@ -343,10 +377,131 @@ export const hostInvitationService = {
         byStatus: summary.counts,
         rewardsPaid: summary.rewardsPaid,
         pointsEarned: summary.pointsEarned.toString(),
-        maxRewardPointsPerInvite: HOST_INVITATION_MAX_REWARD_POINTS.toString(),
+        maxRewardPointsPerInvite: config.maxRewardPointsPerInvite,
       },
       invitees: page.items,
       nextCursor: page.nextCursor,
+    }
+  },
+
+  /** Admin Host Invitations page: platform totals (optionally for a bound/paid date range). */
+  async adminOverview(range: HostInvitationRangeQuery) {
+    const [o, config] = await Promise.all([
+      hostInvitationRepository.overviewForAdmin(range),
+      hostInvitationConfigService.getConfig(),
+    ])
+    return {
+      range: { from: range.from?.toISOString() ?? null, to: range.to?.toISOString() ?? null },
+      invitations: { total: o.total, byStatus: o.counts, inviters: o.inviters },
+      /** INELIGIBLE / VOID invitations by reason (SHARED_DEVICE, DEVICE_ALREADY_INVITED…). */
+      flaggedByReason: o.reasons.sort((a, b) => b.count - a.count),
+      paid: {
+        allTime: { rewards: o.paidAll.rewards, points: o.paidAll.points.toString() },
+        inRange: { rewards: o.paidInRange.rewards, points: o.paidInRange.points.toString() },
+      },
+      config,
+    }
+  },
+
+  /** Admin Host Invitations page: every invitation (filters + keyset paging, newest first). */
+  async adminListAll(query: HostInvitationAdminListQuery) {
+    const [inviterUserId, inviteeUserId] = await Promise.all([
+      query.inviter ? resolveUserRef(query.inviter) : undefined,
+      query.invitee ? resolveUserRef(query.invitee) : undefined,
+    ])
+    // A filter naming nobody matches nothing (instead of being ignored).
+    if (inviterUserId === null || inviteeUserId === null) return { items: [], nextCursor: null }
+    const cursor = decodeCursor('recent', query.cursor)
+    const rows = await hostInvitationRepository.listAllForAdmin({
+      limit: query.limit,
+      cursor: cursor?.sort === 'recent' ? cursor : undefined,
+      status: query.status,
+      reason: query.reason,
+      inviterUserId,
+      inviteeUserId,
+      from: query.from,
+      to: query.to,
+    })
+    const page = rows.slice(0, query.limit)
+    const earnings = await hostInvitationRepository.receivedPointsForInvitees(
+      page.map((r) => ({ userId: r.inviteeUserId, since: r.boundAt })),
+    )
+    const card = (u: (typeof page)[number]['invitee']) => ({
+      userId: u.id,
+      publicId: u.defaultPublicId.toString(),
+      currentPublicId: u.publicId.toString(),
+      displayName: buildUserDisplayName(u),
+      avatarUrl: u.avatarUrl,
+      accountStatus: u.status,
+    })
+    const last = page[page.length - 1]
+    return {
+      items: page.map((r) => {
+        const earned = earnings.get(r.inviteeUserId) ?? 0n
+        return {
+          invitee: card(r.invitee),
+          inviter: card(r.inviter),
+          inviteCode: r.inviteCode,
+          status: r.status,
+          statusReason: r.statusReason,
+          statusChangedAt: r.statusChangedAt?.toISOString() ?? null,
+          boundAt: r.boundAt.toISOString(),
+          inviteeDeviceId: r.inviteeDeviceId,
+          progress: {
+            faceVerified: r.faceVerified,
+            liveSecondsCapped: r.liveSecondsCapped.toString(),
+            receivedPoints: r.receivedPoints.toString(),
+          },
+          earnings: (earned > r.receivedPoints ? earned : r.receivedPoints).toString(),
+          rewardsPaidCount: r.rewardsPaidCount,
+          pointsPaid: r.pointsPaid.toString(),
+        }
+      }),
+      nextCursor: rows.length > query.limit && last ? encodeCursor('recent', last) : null,
+    }
+  },
+
+  /** Admin Host Invitations page: inviters ranked by points / invitees / ineligible invitees. */
+  async adminTopInviters(query: HostInvitationTopInvitersQuery) {
+    const rows = await hostInvitationRepository.topInvitersForAdmin(query)
+    const users = await prismaRead.user.findMany({
+      where: { id: { in: rows.map((r) => r.inviter_user_id) } },
+      select: {
+        id: true,
+        username: true,
+        firstName: true,
+        lastName: true,
+        avatarUrl: true,
+        defaultPublicId: true,
+        status: true,
+      },
+    })
+    const byId = new Map(users.map((u) => [u.id, u]))
+    return {
+      sort: query.sort,
+      range: { from: query.from?.toISOString() ?? null, to: query.to?.toISOString() ?? null },
+      items: rows.map((r, i) => {
+        const u = byId.get(r.inviter_user_id)
+        return {
+          rank: i + 1,
+          inviter: {
+            userId: r.inviter_user_id,
+            publicId: u?.defaultPublicId.toString() ?? '',
+            displayName: u ? buildUserDisplayName(u) : '',
+            avatarUrl: u?.avatarUrl ?? null,
+            accountStatus: u?.status ?? null,
+          },
+          invited: r.invited,
+          active: r.active,
+          completed: r.completed,
+          ineligible: r.ineligible,
+          voided: r.voided,
+          /** Share of this inviter's invitees flagged ineligible (0..100), a fraud signal. */
+          ineligiblePercent: r.invited > 0 ? Math.round((r.ineligible * 100) / r.invited) : 0,
+          rewardsPaid: r.rewards_paid,
+          pointsPaid: r.points_paid.toString(),
+        }
+      }),
     }
   },
 

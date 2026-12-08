@@ -7,6 +7,8 @@
  *   LEDGER_TEST_REDIS_URL=redis://127.0.0.1:56379/5 npm run test:ledger -- host-invitation
  */
 import { randomBytes, randomUUID } from 'crypto'
+import { Prisma } from '@prisma/client'
+import { hostInvitationConfigService } from '../../src/services/hostInvitationConfig.service'
 import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { prisma } from '../../src/config/database'
 import { redisClient, RedisKeys } from '../../src/config/redis'
@@ -39,8 +41,9 @@ afterAll(async () => {
 beforeEach(async () => {
   await prisma.hostInvitationConfig.update({
     where: { id: 1 },
-    data: { enabled: true, liveDailyCapMinutes: 180 },
+    data: { enabled: true, liveDailyCapMinutes: 180, taskRewards: Prisma.DbNull },
   })
+  await redisClient.del(RedisKeys.hostInvitationConfig())
 })
 
 async function makeUser(opts: { status?: string } = {}) {
@@ -519,6 +522,129 @@ describe('admin + app views', () => {
       sort: 'rewards',
     })
     expect(admin.invitees.map((i) => i.pointsCredited)).toEqual(['85000', '30000', '10000', '0'])
+  })
+})
+
+describe('admin-set task rewards', () => {
+  it('a saved reward pays from then on; paid tasks keep their amount; views follow', async () => {
+    const { inviter, invitee } = await boundPair()
+    await creditPoints(invitee.id, [{ txType: 'GIFT_RECEIVE', amount: 150_000n }])
+    await hostInvitationEvaluatorService.evaluate(invitee.id) // RECEIVE_100K at default 10,000
+
+    const saved = await hostInvitationConfigService.updateConfig(randomUUID(), {
+      enabled: true,
+      liveDailyCapMinutes: 180,
+      taskRewards: { RECEIVE_100K: 99_000n, RECEIVE_300K: 50_000n },
+    })
+    expect(saved.taskRewards).toMatchObject({ RECEIVE_100K: '99000', RECEIVE_300K: '50000' })
+    // 200,000 − 10,000 − 20,000 + 99,000 + 50,000
+    expect(saved.maxRewardPointsPerInvite).toBe('319000')
+
+    await creditPoints(invitee.id, [{ txType: 'GIFT_RECEIVE', amount: 300_000n }])
+    const r = await hostInvitationEvaluatorService.evaluate(invitee.id)
+    expect(r).toMatchObject({ outcome: 'evaluated', paidTasks: ['RECEIVE_300K'] })
+    expect((await inviterRewardRows(inviter.id)).map((x) => x.amount)).toEqual([10_000n, 50_000n])
+
+    const list = await hostInvitationService.listMyInvitees(inviter.id, { limit: 20 })
+    const row = list.items[0]!
+    expect(row.pointsCredited).toBe('60000')
+    expect(row.tasks.find((t) => t.task === 'RECEIVE_100K')?.rewardPoints).toBe('10000') // as paid
+    expect(row.tasks.find((t) => t.task === 'RECEIVE_600K')?.rewardPoints).toBe('25000') // default
+    // Still earnable at current rewards: 319,000 − 99,000 − 50,000 (the two paid keys' current values)
+    expect(row.pointsPending).toBe('170000')
+    const mine = await hostInvitationService.getMine(inviter.id, null)
+    expect(mine.maxRewardPointsPerInvite).toBe('319000')
+
+    // Setting a reward back to its default removes the override.
+    const reset = await hostInvitationConfigService.updateConfig(randomUUID(), {
+      enabled: true,
+      liveDailyCapMinutes: 180,
+      taskRewards: { RECEIVE_100K: 10_000n, RECEIVE_300K: 20_000n },
+    })
+    expect(reset.maxRewardPointsPerInvite).toBe('200000')
+    const stored = await prisma.hostInvitationConfig.findUniqueOrThrow({ where: { id: 1 } })
+    expect(stored.taskRewards).toEqual({})
+  })
+})
+
+describe('earnings + admin platform views', () => {
+  it('earnings = invitee receiving since joining, live past the frozen snapshot', async () => {
+    const { inviter, invitee } = await boundPair()
+    await creditPoints(invitee.id, [
+      { txType: 'GIFT_RECEIVE', amount: 120_000n },
+      { txType: 'PLATFORM_REWARD', amount: 500_000n }, // never counts
+    ])
+    await hostInvitationEvaluatorService.evaluate(invitee.id)
+    await creditPoints(invitee.id, [{ txType: 'VIDEO_CALL', amount: 30_000n }]) // not evaluated yet
+    const row = (await hostInvitationService.listMyInvitees(inviter.id, { limit: 5 })).items[0]!
+    expect(row.progress.receivedPoints).toBe('120000')
+    expect(row.earnings).toBe('150000')
+    expect(row.pointsCredited).toBe('10000')
+  })
+
+  it('overview, all-invitations list (filters) and top inviters', async () => {
+    // bound_at is app time, paid_at is DB time (the test container's clock may differ), so
+    // payout totals are compared as before/after deltas, not inside a "since now" range.
+    const from = new Date(Date.now() - 1000)
+    const before = await hostInvitationService.adminOverview({})
+    const inviter = await makeUser()
+    const ids: string[] = []
+    for (const shareDevice of [false, false, true]) {
+      const invitee = await makeUser({ status: 'new' })
+      const dev = `dev-${rid()}`
+      if (shareDevice) {
+        await prisma.deviceLinkedAccount.create({ data: { deviceId: dev, userId: inviter.id } })
+      }
+      await hostInvitationService.bindAtSignup({
+        inviteeUserId: invitee.id,
+        inviteCode: inviter.defaultPublicId.toString(),
+        deviceId: dev,
+      })
+      await prisma.user.update({ where: { id: invitee.id }, data: { status: 'active' } })
+      ids.push(invitee.id)
+    }
+    await creditPoints(ids[0]!, [{ txType: 'GIFT_RECEIVE', amount: 150_000n }])
+    await hostInvitationEvaluatorService.evaluate(ids[0]!)
+
+    const overview = await hostInvitationService.adminOverview({ from })
+    expect(overview.invitations.byStatus).toMatchObject({ ACTIVE: 2, INELIGIBLE: 1 })
+    expect(overview.flaggedByReason).toEqual([{ reason: 'SHARED_DEVICE', count: 1 }])
+    const after = await hostInvitationService.adminOverview({})
+    expect(after.paid.allTime.rewards - before.paid.allTime.rewards).toBe(1)
+    expect(BigInt(after.paid.allTime.points) - BigInt(before.paid.allTime.points)).toBe(10_000n)
+    expect(overview.config.maxRewardPointsPerInvite).toBe('200000')
+
+    const all = await hostInvitationService.adminListAll({
+      limit: 2,
+      inviter: inviter.defaultPublicId.toString(),
+      from,
+    })
+    expect(all.items).toHaveLength(2)
+    expect(all.items[0]!.inviter.userId).toBe(inviter.id)
+    const rest = await hostInvitationService.adminListAll({
+      limit: 2,
+      inviter: inviter.id,
+      from,
+      cursor: all.nextCursor!,
+    })
+    expect(rest.items).toHaveLength(1)
+    expect(rest.nextCursor).toBeNull()
+    const flagged = await hostInvitationService.adminListAll({
+      limit: 10,
+      status: 'INELIGIBLE',
+      reason: 'SHARED_DEVICE',
+      inviter: inviter.defaultPublicId.toString(),
+    })
+    expect(flagged.items.map((i) => i.invitee.userId)).toEqual([ids[2]])
+    const nobody = await hostInvitationService.adminListAll({ limit: 10, inviter: '1' })
+    expect(nobody.items).toEqual([])
+
+    const top = await hostInvitationService.adminTopInviters({ sort: 'ineligible', limit: 100, from })
+    const me = top.items.find((i) => i.inviter.userId === inviter.id)!
+    expect(me).toMatchObject({ invited: 3, active: 2, ineligible: 1, ineligiblePercent: 33 })
+    expect(me.pointsPaid).toBe('10000')
+    const byPoints = await hostInvitationService.adminTopInviters({ sort: 'points', limit: 100, from })
+    expect(byPoints.items[0]!.rank).toBe(1)
   })
 })
 

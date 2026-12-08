@@ -262,6 +262,15 @@ export const DEFAULT_ADMIN_VIEWS: Record<string, string[]> = {
     'POST /admin/notifications/push/broadcast',
     'GET /admin/users/search',
   ],
+  HostInvitationsView: [
+    'GET /admin/host-invitations/overview',
+    'GET /admin/host-invitations/top-inviters',
+    'GET /admin/host-invitations',
+    'GET /admin/users/:id/host-invitations',
+    'POST /admin/host-invitations/:id/void',
+    'POST /admin/host-invitations/:id/reinstate',
+    'POST /admin/host-invitations/:id/evaluate',
+  ],
   PaymentsView: [
     'GET /admin/payments/transactions',
     'GET /admin/payments/attention',
