@@ -467,6 +467,14 @@ export const RedisKeys = {
   normalHostRewardConfig: () => 'normal-host-reward:config',
   /** Normal Host basic daily reward: on/off, minutes, points (admin system settings). */
   normalHostBasicRewardConfig: () => 'normal-host-basic-reward:config',
+  /** Host Invitation Bonus: on/off + live daily cap (admin system settings). */
+  hostInvitationConfig: () => 'host-invite:config',
+  /**
+   * Host Invitation Bonus: SET of invitee user ids whose invitation is ACTIVE (tasks unfinished).
+   * The hot money paths check membership (SISMEMBER) before queueing an evaluation. The DB is
+   * the source of truth; the daily sweep re-adds every ACTIVE invitee. No TTL.
+   */
+  hostInvitationPending: () => 'host-invite:pending',
   /** Account deletion grace + permanent-delete windows (admin system settings). */
   accountDeletionConfig: () => 'account-deletion:config',
   userPaymentMethods: (userId: string) => `pmethods:${userId}`,
@@ -704,6 +712,8 @@ export const ROYAL_HOST_REWARD_CONFIG_TTL = 300
 export const NORMAL_HOST_REWARD_CONFIG_TTL = 300
 /** Normal Host basic daily reward config singleton. */
 export const NORMAL_HOST_BASIC_REWARD_CONFIG_TTL = 300
+/** Host Invitation Bonus config singleton. */
+export const HOST_INVITATION_CONFIG_TTL = 300
 /** Account deletion grace + delete windows singleton. */
 export const ACCOUNT_DELETION_CONFIG_TTL = 300
 /** Agent payroll dashboard summary (tab counts + toggle). */

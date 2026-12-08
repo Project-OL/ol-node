@@ -13,6 +13,7 @@ import {
   computeEffectiveDurationSeconds,
   readUncountedLiveSeconds,
 } from '../utils/live-stream-effective-duration'
+import { signalHostInvitationActivity } from '../queues/host-invitation.queue'
 
 const hostBriefSelect = {
   id: true,
@@ -430,6 +431,8 @@ export const adminLiveStreamService = {
         },
       })
       await tryStopEgress(liveStream.playbackId)
+      // Host Invitation Bonus: live hours changed (fire-and-forget, never throws).
+      signalHostInvitationActivity(liveStream.userId, 'stream_ended')
     }
 
     try {

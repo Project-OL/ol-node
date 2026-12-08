@@ -18,6 +18,7 @@ export const POINT_EARNINGS_CATEGORIES = {
     PointTxType.ROYAL_HOST_REWARD, // rewards section: weekly Royal Host timing/gifting parts
     PointTxType.NORMAL_HOST_REWARD, // rewards section: daily Normal Host tiered hourly reward
     PointTxType.NORMAL_HOST_BASIC_REWARD, // rewards section: daily Normal Host flat reward (no tier)
+    PointTxType.HOST_INVITATION_REWARD, // rewards section: inviter's Host Invitation Bonus
   ],
   subscription: [PointTxType.SUBSCRIPTION, PointTxType.GUARDIAN_PURCHASE],
   withdraw: [

@@ -24,6 +24,7 @@ import { faceRegistrationValidationService } from './face-registration/face-regi
 import { faceLivenessConfigService } from './faceLivenessConfig.service'
 import { FACE_REGISTRATION_ERRORS } from '../constants/face-registration-errors'
 import { buildDuplicateMatchDetails } from './face-registration/face-duplicate-match.service'
+import { signalHostInvitationActivity } from '../queues/host-invitation.queue'
 
 const RATE_LIMIT_LUA = `
 local current = redis.call("INCR", KEYS[1])
@@ -570,6 +571,7 @@ export const faceVerificationService = {
         userId: payload.userId,
         rekognitionFaceId: faceId,
       })
+      signalHostInvitationActivity(payload.userId, 'face_verified')
       faceMetrics.indexingCompleted += 1
       auditService.log({
         userId: payload.userId,

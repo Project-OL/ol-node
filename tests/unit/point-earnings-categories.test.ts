@@ -50,7 +50,7 @@ describe('point earnings categories', () => {
   it('expands platform_reward category to payroll, platform and host reward types', () => {
     // LIVESTREAM_STREAK_REWARD added 2026-08-10 (first-7-days livestream claims); payroll
     // takeover inventory and the Royal/Normal Host rewards joined the rewards section later;
-    // the Normal Host basic reward on 2026-10-31.
+    // the Normal Host basic reward on 2026-10-31; the Host Invitation Bonus on 2026-11-27.
     const types = resolvePointHistoryTxTypes(['platform_reward'])
     expect([...types].sort()).toEqual(
       [
@@ -61,6 +61,7 @@ describe('point earnings categories', () => {
         PointTxType.ROYAL_HOST_REWARD,
         PointTxType.NORMAL_HOST_REWARD,
         PointTxType.NORMAL_HOST_BASIC_REWARD,
+        PointTxType.HOST_INVITATION_REWARD,
       ].sort(),
     )
   })

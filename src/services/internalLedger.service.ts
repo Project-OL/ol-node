@@ -53,6 +53,7 @@ import { walletLevelService } from './user-level.service'
 import { walletService } from './wallet.service'
 import { assertCoinDebitAllowedInTx } from './wallet-freeze.service'
 import { runInLuckyMoneyTx } from './luckyWater/luckyMoneyTxContext'
+import { signalHostInvitationActivity } from '../queues/host-invitation.queue'
 
 const TX_TIMEOUT_MS = 15_000
 const TX_MAX_ATTEMPTS = 3
@@ -287,6 +288,9 @@ async function afterCommit(params: {
   } catch {
     // Caches only; the ledger already committed.
   }
+  // Host Invitation Bonus: the host just received points (gift / lucky / call minute). One Redis
+  // SISMEMBER; fire-and-forget, never throws, never delays this response.
+  signalHostInvitationActivity(params.livestreamUserId, 'points_credit')
 }
 
 /** Current level of a user without writing anything (replay responses). */

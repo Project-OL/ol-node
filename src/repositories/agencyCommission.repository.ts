@@ -682,6 +682,7 @@ export const agencyCommissionRepository = {
               'LIVESTREAM_STREAK_REWARD',
               'NORMAL_HOST_REWARD',
               'NORMAL_HOST_BASIC_REWARD',
+              'HOST_INVITATION_REWARD',
               'ROYAL_HOST_REWARD'
             ) THEN ple.amount
             ELSE 0
@@ -695,6 +696,7 @@ export const agencyCommissionRepository = {
               'LIVESTREAM_STREAK_REWARD',
               'NORMAL_HOST_REWARD',
               'NORMAL_HOST_BASIC_REWARD',
+              'HOST_INVITATION_REWARD',
               'ROYAL_HOST_REWARD'
             ) THEN 0
             WHEN ple.tx_type = 'GIFT_RECEIVE' THEN 0

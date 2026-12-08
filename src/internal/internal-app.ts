@@ -5,6 +5,7 @@ import { logger } from '../config/logger'
 import { rootLogger } from '../utils/rootLogger'
 import { AppError, errorHandler } from '../middlewares/errorHandler'
 import { internalLedgerRoutes } from '../routes/internal/ledger.routes'
+import { internalHostInvitationRoutes } from '../routes/internal/host-invitation.routes'
 import { SIGNATURE_HEADER, TIMESTAMP_HEADER, verifyInternalRequest } from './hmac'
 
 /**
@@ -69,6 +70,7 @@ export async function buildInternalApp(secret: string): Promise<FastifyInstance>
 
   app.get('/internal/health', async () => ({ ok: true }))
   await app.register(internalLedgerRoutes, { prefix: '/internal/v1/ledger' })
+  await app.register(internalHostInvitationRoutes, { prefix: '/internal/v1/host-invitation' })
   return app
 }
 

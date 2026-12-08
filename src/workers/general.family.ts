@@ -103,6 +103,11 @@ import { processRankingBackfillJob } from '../jobs/ranking-backfill.job'
 import { runGcpInfraMonitorJob } from '../jobs/gcp-infra-monitor.job'
 import { runBusinessMetricsJob } from '../jobs/business-metrics.job'
 import { trafficService } from '../services/traffic.service'
+import {
+  HOST_INVITATION_QUEUE,
+  HOST_INVITATION_SWEEP_JOB,
+} from '../queues/host-invitation.constants'
+import { processHostInvitationJob } from '../jobs/host-invitation.job'
 import type { WorkerFamily } from './family'
 
 const ACCOUNT_DELETION_QUEUE = 'account-deletion'
@@ -657,6 +662,39 @@ export async function startGeneralWorkerFamily(connection: Redis): Promise<Worke
     { connection, concurrency: env.WORKER_CONCURRENCY_LIVE_SESSION },
   )
 
+  // Host Invitation Bonus: debounced per-invitee evaluations (queued after points credits, stream
+  // ends and face verifications) + a daily safety sweep at 03:00 IST. A catch-up sweep runs
+  // once per UTC day at worker start (rebuilds the Redis pending set after a deploy/Redis loss).
+  const hostInvitationQueue = new Queue(HOST_INVITATION_QUEUE, { connection })
+  await hostInvitationQueue.add(
+    HOST_INVITATION_SWEEP_JOB,
+    {},
+    {
+      repeat: { pattern: '0 3 * * *', tz: 'Asia/Kolkata' },
+      jobId: 'host-invitation-sweep-daily-3am-ist',
+      attempts: 3,
+      backoff: { type: 'exponential', delay: 60_000 },
+      removeOnComplete: 30,
+      removeOnFail: 30,
+    },
+  )
+  await hostInvitationQueue.add(
+    HOST_INVITATION_SWEEP_JOB,
+    {},
+    {
+      jobId: `host-invitation-sweep-startup-${today}`,
+      attempts: 3,
+      backoff: { type: 'exponential', delay: 60_000 },
+      removeOnComplete: 30,
+      removeOnFail: 30,
+    },
+  )
+  const hostInvitationWorker = new Worker(
+    HOST_INVITATION_QUEUE,
+    async (job: Job<{ inviteeUserId?: string }>) => processHostInvitationJob(job),
+    { connection, concurrency: env.WORKER_CONCURRENCY_DEFAULT },
+  )
+
   const onFail =
     (label: string) =>
     (job: Job | undefined, err: Error): void => {
@@ -689,6 +727,7 @@ export async function startGeneralWorkerFamily(connection: Redis): Promise<Worke
   rankingBackfillWorker.on('failed', onFail('Ranking backfill'))
   gcpInfraMonitorWorker.on('failed', onFail('GCP infra monitor'))
   trafficMinuteWorker.on('failed', onFail('Traffic sample / rollup'))
+  hostInvitationWorker.on('failed', onFail('Host invitation'))
 
   return {
     name: 'general',
@@ -737,6 +776,8 @@ export async function startGeneralWorkerFamily(connection: Redis): Promise<Worke
       await businessMetricsQueue.close()
       await trafficMinuteWorker.close()
       await trafficMinuteQueue.close()
+      await hostInvitationWorker.close()
+      await hostInvitationQueue.close()
     },
   }
 }

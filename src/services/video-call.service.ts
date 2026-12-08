@@ -30,6 +30,7 @@ import { assertCoinDebitAllowed } from './wallet-freeze.service'
 import { lockWalletsInOrder } from '../utils/wallet-lock-order'
 import { cacheRedisService } from './cacheRedis.service'
 import { RedisKeys } from '../config/redis'
+import { signalHostInvitationActivity } from '../queues/host-invitation.queue'
 
 /** Public call-settings shape — always populated (virtual defaults when no DB row). */
 export type VideoCallSettingsDto = {
@@ -441,6 +442,8 @@ export const videoCallSessionService = {
     // Invalidate caches
     await walletService.adjustCoinBalanceCache(session.callerId, 0n)
     await walletService.adjustPointBalanceCache(session.creatorId, 0n)
+    // Host Invitation Bonus: the creator earned call points (fire-and-forget, never throws).
+    signalHostInvitationActivity(session.creatorId, 'points_credit')
 
     // Update session counters: coins deducted from caller, points awarded to host.
     await videoCallRepository.incrementMinute(sessionId, callerDebit, hostPricePerMin)

@@ -30,6 +30,7 @@ import { rootLogger } from '../utils/rootLogger'
 import { giftSendMetrics } from './giftSend.metrics'
 import { isSerializationAbort, isUniqueViolation } from '../utils/txRetry'
 import { assertCoinDebitAllowed, assertCoinDebitAllowedInTx } from './wallet-freeze.service'
+import { signalHostInvitationActivity } from '../queues/host-invitation.queue'
 
 const INTERACTIVE_TX_TIMEOUT_MS = 20_000
 /** Serialization/deadlock aborts are expected under concurrent sends - bounded retry. */
@@ -356,6 +357,9 @@ async function executeSendGift(params: SendGiftParams, idemBase: string) {
     weekKey,
     monthKey,
   })
+
+  // Host Invitation Bonus: an invited host received gift points (fire-and-forget, never throws).
+  if (pointsAwarded > 0) signalHostInvitationActivity(params.receiverUserId, 'points_credit')
 
   let galleryUpdated = false
   let galleryNowFull = false

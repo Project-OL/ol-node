@@ -119,6 +119,7 @@ export const PointTxTypeEnum = z.enum([
   'ROYAL_HOST_REWARD',
   'NORMAL_HOST_REWARD',
   'NORMAL_HOST_BASIC_REWARD',
+  'HOST_INVITATION_REWARD',
 ])
 
 /** Category aliases (`livestream`, `commission`, …) or raw `PointTxType` values. */
