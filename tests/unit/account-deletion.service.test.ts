@@ -2,22 +2,33 @@ import { describe, it, expect, vi, beforeEach } from 'vitest'
 import { AppError } from '../../src/middlewares/errorHandler'
 
 const findByUserId = vi.fn()
+const findByUserIdPrimary = vi.fn()
 const upsertSchedule = vi.fn()
-const update = vi.fn()
+const cancelIfOpen = vi.fn()
 const findForDeletion = vi.fn()
 vi.mock('../../src/repositories/account-deletion.repository', () => ({
   accountDeletionRepository: {
     findByUserId: (...args: unknown[]) => findByUserId(...args),
+    findByUserIdPrimary: (...args: unknown[]) => findByUserIdPrimary(...args),
     upsertSchedule: (...args: unknown[]) => upsertSchedule(...args),
-    update: (...args: unknown[]) => update(...args),
+    cancelIfOpen: (...args: unknown[]) => cancelIfOpen(...args),
     findForDeletion: (...args: unknown[]) => findForDeletion(...args),
   },
 }))
 
-// Grace/deletion windows are admin-configured; pin them so the test does not hit Redis/DB.
-const getPeriods = vi.fn()
+// The single grace period is admin-configured; pin it so the test does not hit Redis/DB.
+const getDeletionPeriodDays = vi.fn()
 vi.mock('../../src/services/accountDeletionConfig.service', () => ({
-  accountDeletionConfigService: { getPeriods: (...args: unknown[]) => getPeriods(...args) },
+  accountDeletionConfigService: {
+    getDeletionPeriodDays: (...args: unknown[]) => getDeletionPeriodDays(...args),
+  },
+}))
+
+const sendPlatformMessage = vi.fn()
+vi.mock('../../src/services/platformMessaging.service', () => ({
+  platformMessagingService: {
+    sendPlatformMessage: (...args: unknown[]) => sendPlatformMessage(...args),
+  },
 }))
 
 const userUpdate = vi.fn()
@@ -103,8 +114,12 @@ beforeEach(() => {
   vi.clearAllMocks()
   verifyCurrentPassword.mockResolvedValue(undefined)
   auditLog.mockResolvedValue(undefined)
-  getPeriods.mockResolvedValue({ gracePeriodDays: 30, deletionPeriodDays: 45 })
+  getDeletionPeriodDays.mockResolvedValue(45)
+  cancelIfOpen.mockResolvedValue(true)
+  sendPlatformMessage.mockResolvedValue(undefined)
 })
+
+const DAY = 24 * 60 * 60 * 1000
 
 describe('accountDeletionService.scheduleDeletion', () => {
   it('schedules deletion and revokes all sessions', async () => {
@@ -126,8 +141,11 @@ describe('accountDeletionService.scheduleDeletion', () => {
     expect(revokeAllSessions).toHaveBeenCalledWith(userId)
     expect(result.success).toBe(true)
     expect(result.status).toBe('deactivating')
+    // One grace period: the PIN/login window runs right up to the deletion time.
     expect(result.daysUntilDeletion).toBe(45)
-    expect(result.daysGracePeriod).toBe(30)
+    expect(result.daysGracePeriod).toBe(45)
+    expect(result.deactivationUntil.getTime()).toBe(result.deletionAt.getTime())
+    expect(result.deletionAt.getTime() - result.scheduledAt.getTime()).toBe(45 * DAY)
     expect(auditLog).toHaveBeenCalledWith(
       expect.objectContaining({
         userId,
@@ -200,6 +218,23 @@ describe('accountDeletionService.getDeletionStatus', () => {
     expect(cacheSet).toHaveBeenCalled()
   })
 
+  it('legacy row (old 30-day grace): still recoverable until deletionAt', async () => {
+    cacheGet.mockResolvedValue(null)
+    const now = Date.now()
+    findByUserId.mockResolvedValue({
+      isCancelled: false,
+      scheduledAt: new Date(now - 35 * DAY),
+      deactivationUntil: new Date(now - 5 * DAY),
+      deletionAt: new Date(now + 10 * DAY),
+    })
+
+    const result = await accountDeletionService.getDeletionStatus(userId)
+
+    expect(result.canReactivate).toBe(true)
+    expect(result.daysUntilCancel).toBe(10)
+    expect(result.deactivationUntil?.getTime()).toBe(result.deletionAt?.getTime())
+  })
+
   it('returns cached result when cache hit', async () => {
     const cached = JSON.stringify({
       isScheduledForDeletion: true,
@@ -223,19 +258,18 @@ describe('accountDeletionService.getDeletionStatus', () => {
 
 describe('accountDeletionService.cancelDeletion', () => {
   it('cancels deletion within grace period', async () => {
-    const now = new Date()
-    const deactivationUntil = new Date(now.getTime() + 30 * 24 * 60 * 60 * 1000)
     findByUserId.mockResolvedValue({
       id: 'del-1',
       isCancelled: false,
-      deactivationUntil,
+      deletionAt: new Date(Date.now() + 30 * DAY),
     })
-    update.mockResolvedValue({})
 
     const result = await accountDeletionService.cancelDeletion(userId, 'MyP@ssw0rd!')
 
     expect(verifyCurrentPassword).toHaveBeenCalledWith(userId, 'MyP@ssw0rd!')
-    expect(update).toHaveBeenCalledWith('del-1', expect.objectContaining({ isCancelled: true }))
+    expect(cancelIfOpen).toHaveBeenCalledWith('del-1', expect.any(Date), {
+      requireBeforeDeletionAt: true,
+    })
     expect(userUpdate).toHaveBeenCalledWith(userId, { status: 'active' })
     expect(result.success).toBe(true)
     expect(result.status).toBe('active')
@@ -264,26 +298,38 @@ describe('accountDeletionService.cancelDeletion', () => {
   })
 
   it('throws DELETION_WINDOW_EXPIRED when grace period passed', async () => {
-    const past = new Date(Date.now() - 1000)
     findByUserId.mockResolvedValue({
       id: 'del-1',
       isCancelled: false,
-      deactivationUntil: past,
+      deletionAt: new Date(Date.now() - 1000),
     })
 
     await expect(
       accountDeletionService.cancelDeletion(userId, 'MyP@ssw0rd!'),
     ).rejects.toMatchObject({ code: 'DELETION_WINDOW_EXPIRED', statusCode: 400 })
 
-    expect(update).not.toHaveBeenCalled()
+    expect(cancelIfOpen).not.toHaveBeenCalled()
   })
 
-  it('throws SECURITY_PASSWORD_INCORRECT when password wrong', async () => {
-    const future = new Date(Date.now() + 86400000)
+  it('throws NOT_SCHEDULED_FOR_DELETION when the job claimed the row first', async () => {
     findByUserId.mockResolvedValue({
       id: 'del-1',
       isCancelled: false,
-      deactivationUntil: future,
+      deletionAt: new Date(Date.now() + DAY),
+    })
+    cancelIfOpen.mockResolvedValue(false)
+
+    await expect(
+      accountDeletionService.cancelDeletion(userId, 'MyP@ssw0rd!'),
+    ).rejects.toMatchObject({ code: 'NOT_SCHEDULED_FOR_DELETION' })
+    expect(userUpdate).not.toHaveBeenCalled()
+  })
+
+  it('throws SECURITY_PASSWORD_INCORRECT when password wrong', async () => {
+    findByUserId.mockResolvedValue({
+      id: 'del-1',
+      isCancelled: false,
+      deletionAt: new Date(Date.now() + DAY),
     })
     verifyCurrentPassword.mockRejectedValue(
       new AppError(403, 'Incorrect security password', 'SECURITY_PASSWORD_INCORRECT'),
@@ -295,6 +341,71 @@ describe('accountDeletionService.cancelDeletion', () => {
   })
 })
 
+describe('accountDeletionService.cancelIfScheduledOnLogin', () => {
+  it('returns false when nothing is scheduled', async () => {
+    findByUserIdPrimary.mockResolvedValue(null)
+
+    await expect(accountDeletionService.cancelIfScheduledOnLogin(userId)).resolves.toBe(false)
+    expect(cancelIfOpen).not.toHaveBeenCalled()
+    expect(sendPlatformMessage).not.toHaveBeenCalled()
+  })
+
+  it('login inside the grace period cancels, reactivates and sends the inbox message', async () => {
+    findByUserIdPrimary.mockResolvedValue({
+      id: 'del-1',
+      isCancelled: false,
+      isDeleted: false,
+      deletionAt: new Date(Date.now() + 44 * DAY),
+    })
+
+    await expect(accountDeletionService.cancelIfScheduledOnLogin(userId)).resolves.toBe(true)
+
+    expect(cancelIfOpen).toHaveBeenCalledWith('del-1', expect.any(Date), {
+      requireBeforeDeletionAt: true,
+    })
+    expect(userUpdate).toHaveBeenCalledWith(userId, { status: 'active' })
+    expect(sendPlatformMessage).toHaveBeenCalledWith(
+      expect.objectContaining({
+        targetUserId: userId,
+        type: 'SYSTEM',
+        clientMessageId: 'account-deletion-cancel-login:del-1',
+      }),
+    )
+  })
+
+  it('login after the grace period is refused with ACCOUNT_DELETED and deletes now', async () => {
+    findByUserIdPrimary.mockResolvedValue({
+      id: 'del-1',
+      isCancelled: false,
+      isDeleted: false,
+      deletionAt: new Date(Date.now() - 60_000),
+    })
+    deleteAccountPermanently.mockResolvedValue('deleted')
+
+    await expect(accountDeletionService.cancelIfScheduledOnLogin(userId)).rejects.toMatchObject({
+      code: 'ACCOUNT_DELETED',
+      statusCode: 403,
+    })
+    expect(cancelIfOpen).not.toHaveBeenCalled()
+    expect(sendPlatformMessage).not.toHaveBeenCalled()
+    expect(deleteAccountPermanently).toHaveBeenCalledWith(userId, 'del-1')
+  })
+
+  it('no inbox message when the deletion job won the race', async () => {
+    findByUserIdPrimary.mockResolvedValue({
+      id: 'del-1',
+      isCancelled: false,
+      isDeleted: false,
+      deletionAt: new Date(Date.now() + 1000),
+    })
+    cancelIfOpen.mockResolvedValue(false)
+
+    await expect(accountDeletionService.cancelIfScheduledOnLogin(userId)).resolves.toBe(false)
+    expect(userUpdate).not.toHaveBeenCalled()
+    expect(sendPlatformMessage).not.toHaveBeenCalled()
+  })
+})
+
 describe('accountDeletionService.runDeletionJob', () => {
   it('calls deleteAccountPermanently for each account and returns counts', async () => {
     const now = new Date()
@@ -302,7 +413,7 @@ describe('accountDeletionService.runDeletionJob', () => {
       { id: 'del-1', userId: 'user-1', deletionAt: now },
       { id: 'del-2', userId: 'user-2', deletionAt: now },
     ])
-    deleteAccountPermanently.mockResolvedValue(undefined)
+    deleteAccountPermanently.mockResolvedValue('deleted')
 
     const result = await accountDeletionService.runDeletionJob()
 
@@ -327,7 +438,7 @@ describe('accountDeletionService.runDeletionJob', () => {
       { id: 'del-2', userId: 'user-2', deletionAt: new Date() },
     ])
     deleteAccountPermanently
-      .mockResolvedValueOnce(undefined)
+      .mockResolvedValueOnce('deleted')
       .mockRejectedValueOnce(new Error('DB error'))
 
     const result = await accountDeletionService.runDeletionJob()
@@ -341,6 +452,19 @@ describe('accountDeletionService.runDeletionJob', () => {
         actionDetails: expect.objectContaining({ errorCount: 1, partial: true }),
       }),
     )
+  })
+
+  it('does not count accounts a login cancelled while the job ran', async () => {
+    findForDeletion.mockResolvedValue([
+      { id: 'del-1', userId: 'user-1', deletionAt: new Date() },
+      { id: 'del-2', userId: 'user-2', deletionAt: new Date() },
+    ])
+    deleteAccountPermanently.mockResolvedValueOnce('deleted').mockResolvedValueOnce('skipped')
+
+    const result = await accountDeletionService.runDeletionJob()
+
+    expect(result.deletedCount).toBe(1)
+    expect(result.errors).toHaveLength(0)
   })
 
   it('returns zero when no accounts to delete', async () => {

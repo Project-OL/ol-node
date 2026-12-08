@@ -32,6 +32,34 @@ export const accountDeletionRepository = {
     })
   },
 
+  /** Write client: login must see a schedule made seconds ago (replica lag). */
+  async findByUserIdPrimary(userId: string): Promise<AccountDeletion | null> {
+    return prisma.accountDeletion.findUnique({
+      where: { userId },
+    })
+  },
+
+  /**
+   * Cancel only while the row is open (not cancelled, not deleted) and, unless `admin`, before
+   * `deletionAt`. The deletion job claims rows the same way, so exactly one of them wins.
+   */
+  async cancelIfOpen(
+    id: string,
+    now: Date,
+    opts: { requireBeforeDeletionAt: boolean },
+  ): Promise<boolean> {
+    const result = await prisma.accountDeletion.updateMany({
+      where: {
+        id,
+        isCancelled: false,
+        isDeleted: false,
+        ...(opts.requireBeforeDeletionAt ? { deletionAt: { gt: now } } : {}),
+      },
+      data: { isCancelled: true, cancelledAt: now },
+    })
+    return result.count === 1
+  },
+
   async findByIdWithUser(id: string): Promise<AccountDeletionWithUser | null> {
     return prismaRead.accountDeletion.findUnique({
       where: { id },

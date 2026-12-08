@@ -5,6 +5,7 @@ import {
 } from '../repositories/fan-ranking.repository'
 import { getPeriodKeys } from '../utils/periodKeys'
 import { privacyService } from './privacy.service'
+import { withScheduledDeletion } from '../utils/scheduled-deletion'
 
 function periodKeyFor(period: 'day' | 'week' | 'month', keys: ReturnType<typeof getPeriodKeys>) {
   if (period === 'day') return keys.dayKey
@@ -75,7 +76,7 @@ export const fanRankingService = {
         return {
           period: parsed.period,
           periodKey: parsed.periodKey,
-          rankings,
+          rankings: await withScheduledDeletion(rankings, (r) => r.userId),
           myRank,
           myCoinsSpent: myCoinsSpent.toString(),
         }
@@ -151,6 +152,7 @@ export const fanRankingService = {
 
     return {
       ...payload,
+      rankings: await withScheduledDeletion(rankings, (r) => r.userId),
       myRank,
       myCoinsSpent: myCoinsSpent.toString(),
     }

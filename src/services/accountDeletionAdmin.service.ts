@@ -33,9 +33,10 @@ function serialize(row: AccountDeletionWithUser) {
     id: row.id,
     status: deriveStatus(row),
     scheduledAt: row.scheduledAt.toISOString(),
-    deactivationUntil: row.deactivationUntil.toISOString(),
+    // Single grace period: the user can recover the account (log in) until deletionAt.
+    deactivationUntil: row.deletionAt.toISOString(),
     deletionAt: row.deletionAt.toISOString(),
-    canReactivate: !row.isCancelled && !row.isDeleted && row.deactivationUntil.getTime() > now,
+    canReactivate: !row.isCancelled && !row.isDeleted && row.deletionAt.getTime() > now,
     reminderSentAt: row.reminderSentAt?.toISOString() ?? null,
     cancelledAt: row.cancelledAt?.toISOString() ?? null,
     deletedAt: row.deletedAt?.toISOString() ?? null,

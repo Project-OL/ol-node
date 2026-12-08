@@ -108,6 +108,8 @@ export type ConversationPreview = {
     avatarUrl: string | null
     defaultPublicId: string
     displayPublicId: string
+    /** Set by messagingService.listConversations after the cache read (never cached). */
+    scheduledDeletion?: boolean
   }>
   lastMessage: {
     id: string

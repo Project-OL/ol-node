@@ -1,6 +1,8 @@
 /**
- * Account Deletion & Deactivation: schedule (admin-configured grace + delete windows),
- * cancel, status, 30-minute reminder, and deletion job.
+ * Account deletion: schedule with ONE admin-configured grace period (default 45 days), cancel
+ * (login at any time before `deletionAt`, PIN, or admin), status, 30-minute reminder, and the
+ * deletion job. While scheduled, `users.status = deactivating` and every user list tags the
+ * account `scheduledDeletion: true` (utils/scheduled-deletion.ts).
  */
 
 import { RedisKeys } from '../config/redis'
@@ -18,6 +20,7 @@ import { AppError } from '../middlewares/errorHandler'
 import { rootLogger } from '../utils/rootLogger'
 
 const DELETION_STATUS_CACHE_TTL = 3600
+const DAY_MS = 24 * 60 * 60 * 1000
 const REMINDER_LEAD_MS = 30 * 60 * 1000
 const log = rootLogger.child({ module: 'account-deletion' })
 
@@ -50,10 +53,13 @@ export const accountDeletionService = {
       throw new AppError(409, 'Deletion already scheduled', 'DELETION_ALREADY_SCHEDULED')
     }
 
-    const { gracePeriodDays, deletionPeriodDays } = await accountDeletionConfigService.getPeriods()
+    // One grace period: logging in at any time before `deletionAt` cancels the deletion.
+    // `deactivationUntil` is kept equal to `deletionAt` for older clients that read it.
+    const deletionPeriodDays = await accountDeletionConfigService.getDeletionPeriodDays()
+    const gracePeriodDays = deletionPeriodDays
     const now = new Date()
-    const deactivationUntil = new Date(now.getTime() + gracePeriodDays * 24 * 60 * 60 * 1000)
-    const deletionAt = new Date(now.getTime() + deletionPeriodDays * 24 * 60 * 60 * 1000)
+    const deletionAt = new Date(now.getTime() + deletionPeriodDays * DAY_MS)
+    const deactivationUntil = deletionAt
 
     await accountDeletionRepository.upsertSchedule({
       userId,
@@ -138,18 +144,18 @@ export const accountDeletionService = {
     }
 
     const now = new Date()
-    const daysRemaining = Math.ceil(
-      (deletion.deletionAt.getTime() - now.getTime()) / (24 * 60 * 60 * 1000),
+    const daysRemaining = Math.max(
+      0,
+      Math.ceil((deletion.deletionAt.getTime() - now.getTime()) / DAY_MS),
     )
-    const daysUntilCancel = Math.ceil(
-      (deletion.deactivationUntil.getTime() - now.getTime()) / (24 * 60 * 60 * 1000),
-    )
-    const canReactivate = deletion.deactivationUntil > now
+    // Single period: the account can be recovered (log in, or PIN cancel) until deletionAt.
+    const daysUntilCancel = daysRemaining
+    const canReactivate = deletion.deletionAt > now
 
     const result = {
       isScheduledForDeletion: true,
       scheduledAt: deletion.scheduledAt,
-      deactivationUntil: deletion.deactivationUntil,
+      deactivationUntil: deletion.deletionAt,
       deletionAt: deletion.deletionAt,
       daysRemaining,
       daysUntilCancel,
@@ -188,7 +194,7 @@ export const accountDeletionService = {
     }
 
     const now = new Date()
-    if (deletion.deactivationUntil < now) {
+    if (deletion.deletionAt <= now) {
       throw new AppError(
         400,
         'Grace period expired. Account cannot be reactivated.',
@@ -196,7 +202,11 @@ export const accountDeletionService = {
       )
     }
 
-    return cancelScheduledDeletion(deletion.id, userId, now, 'user')
+    const result = await cancelScheduledDeletion(deletion.id, userId, now, 'user')
+    if (!result) {
+      throw new AppError(400, 'No deletion scheduled', 'NOT_SCHEDULED_FOR_DELETION')
+    }
+    return result
   },
 
   async cancelDeletionByAdmin(
@@ -222,19 +232,35 @@ export const accountDeletionService = {
 
     const now = new Date()
     const result = await cancelScheduledDeletion(deletion.id, deletion.userId, now, 'admin')
+    if (!result) {
+      // Lost the race: the deletion job claimed the row, or someone cancelled it first.
+      throw new AppError(409, 'Deletion already processed', 'DELETION_ALREADY_CANCELLED')
+    }
     return { ...result, userId: deletion.userId }
   },
 
   /**
-   * Login while a deletion is still scheduled: cancel it, keep the account active,
-   * and notify the user in the SYSTEM inbox. Returns true when a schedule was cancelled.
+   * Called on every successful login (`createSession`: password, OTP, OAuth).
+   * - Deletion scheduled and still inside the grace period: cancel it, keep the account, and send
+   *   the SYSTEM inbox message. Returns true.
+   * - Grace period over but the sweep has not run yet: the account is gone. Delete it now and
+   *   refuse the login with ACCOUNT_DELETED, so the phone/email is free for a new signup.
    */
   async cancelIfScheduledOnLogin(userId: string): Promise<boolean> {
-    const deletion = await accountDeletionRepository.findByUserId(userId)
+    // Primary: the replica may not show a schedule made seconds ago.
+    const deletion = await accountDeletionRepository.findByUserIdPrimary(userId)
     if (!deletion || deletion.isCancelled || deletion.isDeleted) return false
 
     const now = new Date()
-    await cancelScheduledDeletion(deletion.id, userId, now, 'login')
+    if (deletion.deletionAt <= now) {
+      void deleteOne(deletion.id, userId).catch((err) =>
+        log.error({ err, userId, deletionId: deletion.id }, 'deletion at login failed'),
+      )
+      throw new AppError(403, 'Account has been permanently deleted.', 'ACCOUNT_DELETED')
+    }
+
+    const cancelled = await cancelScheduledDeletion(deletion.id, userId, now, 'login')
+    if (!cancelled) return false
 
     try {
       await platformMessagingService.sendPlatformMessage({
@@ -294,17 +320,17 @@ export const accountDeletionService = {
     const now = new Date()
     const accountsToDelete = await accountDeletionRepository.findForDeletion(now)
     const errors: Array<{ userId: string; error: string }> = []
+    let deletedCount = 0
 
-    // Process in parallel chunks to avoid sequential bottleneck (previously one-by-one)
-    // while still bounding concurrency to prevent overwhelming the DB connection pool.
-    const CHUNK_SIZE = 10
+    // Bounded parallel chunks: each delete is one longer transaction, so keep a few at a time
+    // to leave the DB pool room for live traffic.
+    const CHUNK_SIZE = 5
     for (let i = 0; i < accountsToDelete.length; i += CHUNK_SIZE) {
       const chunk = accountsToDelete.slice(i, i + CHUNK_SIZE)
       await Promise.all(
         chunk.map(async (deletion) => {
           try {
-            await userRepository.deleteAccountPermanently(deletion.userId, deletion.id)
-            await meService.invalidateUserCaches(deletion.userId)
+            if ((await deleteOne(deletion.id, deletion.userId)) === 'deleted') deletedCount += 1
           } catch (err) {
             errors.push({
               userId: deletion.userId,
@@ -323,20 +349,31 @@ export const accountDeletionService = {
       actionStatus: errors.length === 0 ? 'success' : 'failed',
       actionDetails: {
         actor: 'system',
-        deletedCount: accountsToDelete.length,
+        dueCount: accountsToDelete.length,
+        deletedCount,
         errorCount: errors.length,
         partial: errors.length > 0,
         timestamp: now.toISOString(),
       },
     })
 
-    return {
-      deletedCount: accountsToDelete.length - errors.length,
-      errors,
-    }
+    return { deletedCount, errors }
   },
 }
 
+/** Permanently delete one due account. 'skipped' when a login or admin cancelled it first. */
+async function deleteOne(deletionId: string, userId: string): Promise<'deleted' | 'skipped'> {
+  const outcome = await userRepository.deleteAccountPermanently(userId, deletionId)
+  if (outcome === 'deleted') {
+    await invalidateUserCaches(userId)
+  }
+  return outcome
+}
+
+/**
+ * Cancel only if the row is still open (and, for the user and login paths, still inside the grace
+ * period), so a cancel and the deletion job can never both win. Returns null when nothing changed.
+ */
 async function cancelScheduledDeletion(
   deletionId: string,
   userId: string,
@@ -347,11 +384,11 @@ async function cancelScheduledDeletion(
   message: string
   status: string
   cancelledAt: Date
-}> {
-  await accountDeletionRepository.update(deletionId, {
-    isCancelled: true,
-    cancelledAt: now,
+} | null> {
+  const claimed = await accountDeletionRepository.cancelIfOpen(deletionId, now, {
+    requireBeforeDeletionAt: actor !== 'admin',
   })
+  if (!claimed) return null
   await userRepository.update(userId, { status: 'active' })
   await invalidateUserCaches(userId)
 

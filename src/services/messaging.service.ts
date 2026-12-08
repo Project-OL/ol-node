@@ -45,6 +45,7 @@ import {
   type OutboxSender,
 } from './messaging-outbox.service'
 import { buildOutboxContext } from '../utils/outbox-context'
+import { findScheduledDeletionUserIds } from '../utils/scheduled-deletion'
 import { enqueueMessageMediaAudioProcessing } from '../queues/message-media-audio.queue'
 import { enqueueAutoReply } from '../queues/agencyAutoReply.queue'
 import { prismaRead } from '../config/database'
@@ -79,6 +80,8 @@ export type DmContact = {
   liveStreamId: string | null
   isMutual: boolean
   existingConversationId: string | null
+  /** True while this contact's account deletion is scheduled. */
+  scheduledDeletion?: boolean
 }
 
 export type PaginatedMessages = {
@@ -91,6 +94,22 @@ export type PaginatedConversations = {
     ReturnType<typeof conversationRepository.listConversationsForUser>
   >['conversations']
   nextCursor: string | null
+}
+
+/** Fresh per request (the list itself is cached): marks members whose deletion is scheduled. */
+async function tagScheduledDeletionMembers(
+  payload: PaginatedConversations,
+): Promise<PaginatedConversations> {
+  const scheduled = await findScheduledDeletionUserIds(
+    payload.conversations.flatMap((c) => c.members.map((m) => m.id)),
+  )
+  return {
+    ...payload,
+    conversations: payload.conversations.map((c) => ({
+      ...c,
+      members: c.members.map((m) => ({ ...m, scheduledDeletion: scheduled.has(m.id) })),
+    })),
+  }
 }
 
 type ReadDebounceEntry = {
@@ -845,7 +864,7 @@ export const messagingService = {
     if (!cursor) {
       const cached = await redisClient.get(RedisKeys.userConversations(userId))
       if (cached) {
-        return JSON.parse(cached) as PaginatedConversations
+        return tagScheduledDeletionMembers(JSON.parse(cached) as PaginatedConversations)
       }
     }
     const result = await conversationRepository.listConversationsForUser(userId, cursor, limit)
@@ -890,7 +909,7 @@ export const messagingService = {
         CONV_LIST_TTL,
       )
     }
-    return payload
+    return tagScheduledDeletionMembers(payload)
   },
 
   async clearChatHistory(userId: string, conversationId: string): Promise<void> {
@@ -1192,6 +1211,7 @@ export const messagingService = {
       publicId: string
       displayPublicId: string
       avatarUrl: string | null
+      scheduledDeletion?: boolean
     }[] = []
     if (contactIds.length < 40) {
       const res = await followService.getFollowing(userId, userId, null, 40)
@@ -1203,6 +1223,7 @@ export const messagingService = {
         publicId: c.publicId,
         displayPublicId: c.displayPublicId,
         avatarUrl: c.avatarUrl,
+        scheduledDeletion: c.scheduledDeletion,
       }))
       const set = new Set(contactIds)
       for (const c of following as Array<{ userId: string }>) {
@@ -1235,6 +1256,7 @@ export const messagingService = {
         liveStreamId: presence?.liveStreamId ?? null,
         isMutual: !!friendCard,
         existingConversationId: existingConvIds.get(id) ?? null,
+        scheduledDeletion: card?.scheduledDeletion ?? false,
       }
     })
     await redisClient.set(cacheKey, JSON.stringify(result), 'EX', 60)

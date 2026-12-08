@@ -580,13 +580,13 @@ model AccountDeletion {
   @@map("account_deletions")
 }
 
-/// Singleton: grace + permanent-delete windows for `POST /account/schedule-deletion`.
-/// Admin `GET|PUT /admin/system-settings/account-deletion`. Defaults 30 / 45 days.
+/// Singleton: the ONE grace period for `POST /account/schedule-deletion` (default 45 days).
+/// Admin `GET|PUT /admin/system-settings/account-deletion`. Login before deletionAt cancels.
 model AccountDeletionConfig {
   id                 Int      @id @default(1)
-  /// Days the user may cancel after scheduling (deactivationUntil = now + this).
-  gracePeriodDays    Int      @default(30) @map("grace_period_days")
-  /// Days until permanent delete (deletionAt = now + this). Must be >= gracePeriodDays.
+  /// Legacy: always equal to deletionPeriodDays (single grace period since 2026-12).
+  gracePeriodDays    Int      @default(45) @map("grace_period_days")
+  /// The grace period: days until permanent delete (deletionAt = now + this).
   deletionPeriodDays Int      @default(45) @map("deletion_period_days")
   updatedAt          DateTime @updatedAt @map("updated_at")
   updatedByUserId    String?  @map("updated_by_user_id") @db.Uuid
