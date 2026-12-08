@@ -153,6 +153,9 @@ model User {
   normalHostRewardClaims        NormalHostRewardClaim[]
   normalHostBasicRewardClaims   NormalHostBasicRewardClaim[]
   normalHostDailyTiers          NormalHostDailyTier[]
+  hostInvitationAsInvitee       HostInvitation?                @relation("HostInvitationInvitee")
+  hostInvitationsSent           HostInvitation[]               @relation("HostInvitationInviter")
+  hostInvitationRewardsEarned   HostInvitationReward[]         @relation("HostInvitationRewardInviter")
   customGiftRequests            CustomGiftRequest[]
   questionnaireAttempts         UserQuestionnaireAttempt[]
   faceProfile                   UserFaceProfile?
@@ -1219,6 +1222,7 @@ enum PointTxType {
   ROYAL_HOST_REWARD // weekly Royal Host timing/gifting reward; excluded from commission + livestream/wealth XP
   NORMAL_HOST_REWARD // daily Normal Host tiered hourly reward; excluded from commission + livestream/wealth XP
   NORMAL_HOST_BASIC_REWARD // daily flat Normal Host reward for hosts with no tier; excluded from commission + livestream/wealth XP
+  HOST_INVITATION_REWARD // inviter's reward when an invited host completes a task; excluded from commission + livestream/wealth XP
 }
 
 enum WithdrawalStatus {
@@ -1476,6 +1480,92 @@ model NormalHostBasicRewardClaim {
   @@map("normal_host_basic_reward_claims")
 }
 
+/// Host Invitation Bonus: who invited a user. ACTIVE = being evaluated, COMPLETED = every task
+/// paid, INELIGIBLE = blocked by an anti-fraud rule (shared device), VOID = an admin stopped it.
+enum HostInvitationStatus {
+  ACTIVE
+  COMPLETED
+  INELIGIBLE
+  VOID
+}
+
+/// One row per invited user (the invitee can have only one inviter). Bound once, at signup
+/// complete-profile. Progress columns are a snapshot written by the evaluator (worker), read by
+/// the app/admin lists; the source of truth is always the ledger + live_streams.
+/// Docs: docs/flow-md/host-invitation-flow.md.
+model HostInvitation {
+  inviteeUserId    String               @id @map("invitee_user_id") @db.Uuid
+  inviterUserId    String               @map("inviter_user_id") @db.Uuid
+  /// The code entered at signup (an inviter public id), kept for audit.
+  inviteCode       String               @map("invite_code") @db.VarChar(32)
+  status           HostInvitationStatus @default(ACTIVE)
+  /// Why it is INELIGIBLE / VOID (e.g. SHARED_DEVICE, DEVICE_ALREADY_INVITED, NO_DEVICE_ID, ADMIN_VOID).
+  statusReason     String?              @map("status_reason") @db.VarChar(64)
+  statusChangedAt  DateTime?            @map("status_changed_at")
+  statusChangedBy  String?              @map("status_changed_by") @db.Uuid
+  /// Device the invitee completed signup on (same-device anti-fraud rule).
+  inviteeDeviceId  String?              @map("invitee_device_id") @db.VarChar(255)
+  boundAt          DateTime             @default(now()) @map("bound_at")
+
+  faceVerified     Boolean              @default(false) @map("face_verified")
+  /// Camera-on live seconds since boundAt, each UTC day capped (config.liveDailyCapMinutes).
+  liveSecondsCapped BigInt              @default(0) @map("live_seconds_capped")
+  /// Points received (live/lucky/video-call/chat gifts + video-call minutes) since boundAt.
+  receivedPoints   BigInt               @default(0) @map("received_points")
+  rewardsPaidCount Int                  @default(0) @map("rewards_paid_count")
+  pointsPaid       BigInt               @default(0) @map("points_paid")
+  evaluatedAt      DateTime?            @map("evaluated_at")
+
+  createdAt DateTime @default(now()) @map("created_at")
+  updatedAt DateTime @updatedAt @map("updated_at")
+
+  invitee User                   @relation("HostInvitationInvitee", fields: [inviteeUserId], references: [id], onDelete: Cascade)
+  inviter User                   @relation("HostInvitationInviter", fields: [inviterUserId], references: [id], onDelete: Cascade)
+  rewards HostInvitationReward[]
+
+  @@index([inviterUserId, boundAt(sort: Desc)])
+  @@index([inviterUserId, pointsPaid(sort: Desc), inviteeUserId(sort: Desc)])
+  @@index([status])
+  @@index([inviteeDeviceId])
+  @@map("host_invitations")
+}
+
+/// One paid task of a host invitation (credited to the inviter). The primary key makes a task
+/// payable once, whatever the concurrency; the ledger idempotency key backs it up.
+model HostInvitationReward {
+  inviteeUserId String   @map("invitee_user_id") @db.Uuid
+  /// FACE_VERIFIED | LIVE_14H | LIVE_60H | LIVE_180H | RECEIVE_100K .. RECEIVE_3M (src/config/host-invitation.ts)
+  task          String   @db.VarChar(32)
+  inviterUserId String   @map("inviter_user_id") @db.Uuid
+  pointsAmount  BigInt   @map("points_amount")
+  /// Audit: cumulative progress when paid (live seconds or received points; 1 for face).
+  progressValue BigInt   @map("progress_value")
+  ledgerEntryId String   @map("ledger_entry_id") @db.Uuid
+  paidAt        DateTime @default(now()) @map("paid_at")
+
+  invitation  HostInvitation   @relation(fields: [inviteeUserId], references: [inviteeUserId], onDelete: Cascade)
+  inviter     User             @relation("HostInvitationRewardInviter", fields: [inviterUserId], references: [id], onDelete: Cascade)
+  ledgerEntry PointLedgerEntry @relation(fields: [ledgerEntryId], references: [id], onDelete: Restrict)
+
+  @@id([inviteeUserId, task])
+  @@index([inviterUserId, paidAt(sort: Desc)])
+  @@map("host_invitation_rewards")
+}
+
+/// Host Invitation Bonus switch (singleton). Off until an admin turns it on: while off,
+/// invitations are still recorded at signup but nothing is evaluated or paid.
+model HostInvitationConfig {
+  id                  Int     @id @default(1)
+  enabled             Boolean @default(false)
+  /// Live minutes counted per UTC day toward the live-hour tasks.
+  liveDailyCapMinutes Int     @default(180) @map("live_daily_cap_minutes")
+
+  updatedAt        DateTime @updatedAt @map("updated_at")
+  updatedByAdminId String?  @map("updated_by_admin_id")
+
+  @@map("host_invitation_config")
+}
+
 /// A user's Normal Host tier for one UTC day, evaluated from receiving up to that day's
 /// 00:00 UTC and fixed for the whole day. Tier columns are null when no tier qualified.
 /// Written by the 00:00 UTC job, or on first read when the job hasn't reached the user.
@@ -1518,6 +1608,7 @@ model PointLedgerEntry {
   royalHostRewardClaims  RoyalHostRewardClaim[]
   normalHostRewardClaims NormalHostRewardClaim[]
   normalHostBasicRewardClaims NormalHostBasicRewardClaim[]
+  hostInvitationRewards  HostInvitationReward[]
 
   @@index([walletId, createdAt(sort: Desc)])
   @@index([walletId, txType, createdAt(sort: Desc)])

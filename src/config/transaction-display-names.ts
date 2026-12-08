@@ -26,6 +26,7 @@ const POINT_NAMES: Partial<Record<PointTxType, Partial<Record<DirectionKey, stri
   LIVESTREAM_STREAK_REWARD: { CREDIT: 'Livestream daily reward' },
   NORMAL_HOST_REWARD: { CREDIT: 'Normal Host daily reward' },
   NORMAL_HOST_BASIC_REWARD: { CREDIT: 'Normal Host daily basic reward' },
+  HOST_INVITATION_REWARD: { CREDIT: 'Host invitation reward' },
   ROYAL_HOST_REWARD: { CREDIT: 'Royal Host weekly reward' },
   ADJUSTMENT: { CREDIT: 'Admin point credit' },
   WITHDRAWAL_ESCROW: { DEBIT: 'Withdraw requested' },

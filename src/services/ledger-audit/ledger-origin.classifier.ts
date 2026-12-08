@@ -35,6 +35,8 @@ export const APP_LEDGER_IDEM_PREFIXES = [
   'guardian-purchase:',
   'videocall-',
   'livestream-reward:',
+  // Host Invitation Bonus payout to the inviter (HOST_INVITATION_REWARD credit).
+  'host-invite:',
   'epay-personal-topup:',
   // Payment-refund clawback (ADJUSTMENT debit, may leave a negative balance).
   'payment-refund:',
@@ -93,6 +95,7 @@ export const APP_POINT_TX_TYPES = new Set([
   'ROYAL_HOST_REWARD',
   'NORMAL_HOST_REWARD',
   'NORMAL_HOST_BASIC_REWARD',
+  'HOST_INVITATION_REWARD',
 ])
 
 export type LedgerOriginClass = 'APP' | 'ADMIN' | 'UNKNOWN'

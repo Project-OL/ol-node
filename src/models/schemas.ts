@@ -77,6 +77,14 @@ export const completeProfileBodySchema = z
     /** Stable per-app-install id (e.g. UUID v4 in Keychain). Omit on web; send on mobile to match login. */
     deviceId: z.string().min(1).max(255).optional(),
     deviceName: z.string().min(1).max(255).optional(),
+    /**
+     * Host Invitation Bonus: the inviter's code (their public ID), typed or auto-filled from a
+     * share link. Optional; empty string / null = none. Unknown code → 400 INVALID_INVITE_CODE.
+     */
+    inviteCode: z.preprocess(
+      (val) => (val === null || (typeof val === 'string' && val.trim() === '') ? undefined : val),
+      z.string().trim().max(32).optional(),
+    ),
   })
   .refine((b) => Boolean(b.deviceId) === Boolean(b.deviceName), {
     message: 'deviceId and deviceName must both be provided or both omitted',

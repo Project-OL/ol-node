@@ -42,6 +42,7 @@ import { avatarModerationService } from './avatar-moderation.service'
 import { avatarResizeService } from './avatar-resize.service'
 import { ensureUserMayAuthenticate } from '../utils/user-account-status'
 import { normalizeAuthIdentifier, normalizeEmail } from '../utils/auth-identifier'
+import { hostInvitationService } from './host-invitation.service'
 
 const SIGNUP_VERIFIED_TTL = 300
 
@@ -241,6 +242,7 @@ export const authV2Service = {
       avatarUrl?: string
       deviceName?: string
       deviceId?: string
+      inviteCode?: string
     },
     request?: { ip?: string; headers?: Record<string, string | string[] | undefined> },
   ) {
@@ -259,6 +261,16 @@ export const authV2Service = {
       // instead. Best-effort: null keeps the original URL.
       avatarUrl = (await avatarResizeService.shrinkOwnedAvatarUrl(userId, avatarUrl)) ?? avatarUrl
     }
+    // Host Invitation Bonus: bind BEFORE the profile is saved, so an unknown code (400
+    // INVALID_INVITE_CODE) can be corrected and resubmitted. A shared device does not fail
+    // signup; the invitation is stored INELIGIBLE. No code = unchanged flow.
+    const invitation = data.inviteCode
+      ? await hostInvitationService.bindAtSignup({
+          inviteeUserId: userId,
+          inviteCode: data.inviteCode,
+          deviceId: data.deviceId?.trim() || null,
+        })
+      : null
     await userRepository.updateProfile(userId, {
       firstName: data.firstName,
       lastName,
@@ -297,6 +309,8 @@ export const authV2Service = {
       accessToken: tokens.accessToken,
       refreshToken: tokens.refreshToken,
       message: 'Profile completed successfully',
+      // Additive: present only when an inviteCode was sent.
+      ...(invitation ? { invitation } : {}),
     }
   },
 

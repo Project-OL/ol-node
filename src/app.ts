@@ -87,6 +87,8 @@ import adminUserWalletRoutes from './routes/v1/admin-user-wallet.routes'
 import adminTransactionsRoutes from './routes/v1/admin-transactions.routes'
 import adminRewardsRoutes from './routes/v1/admin-rewards.routes'
 import adminUserRewardsOverviewRoutes from './routes/v1/admin-user-rewards-overview.routes'
+import adminHostInvitationRoutes from './routes/v1/admin-host-invitation.routes'
+import invitationRoutes from './routes/v1/invitation.routes'
 import adminCurrencyRoutes from './routes/v1/admin-currency.routes'
 import adminActivityRoutes from './routes/v1/admin-activity.routes'
 import adminUserModerationRoutes from './routes/v1/admin-user-moderation.routes'
@@ -311,6 +313,7 @@ export async function buildApp() {
       await adminApp.register(adminTransactionsRoutes)
       await adminApp.register(adminRewardsRoutes)
       await adminApp.register(adminUserRewardsOverviewRoutes)
+      await adminApp.register(adminHostInvitationRoutes)
       await adminApp.register(adminCurrencyRoutes)
       await adminApp.register(adminActivityRoutes)
       await adminApp.register(adminUserModerationRoutes)
@@ -342,6 +345,7 @@ export async function buildApp() {
   await app.register(richTierRoutes, { prefix: `${prefix}/rich-tier` })
   await app.register(vipMembershipRoutes, { prefix: `${prefix}/vip-membership` })
   await app.register(rewardsRoutes, { prefix: `${prefix}/rewards` })
+  await app.register(invitationRoutes, { prefix: `${prefix}/invitation` })
   await app.register(agencyRoutes, { prefix: `${prefix}/agency` })
   await app.register(agencyKycRoutes, { prefix: `${prefix}/agency/kyc` })
   await app.register(agencyCoinsellerRoutes, { prefix: `${prefix}/agency/coinseller` })

@@ -27,6 +27,7 @@ import { faceRegistrationService } from './faceRegistration.service'
 import { meService } from './me.service'
 import { publishServerFrameToUser } from '../utils/ws-publisher'
 import type { ServerFrame } from '../realtime/types'
+import { signalHostInvitationActivity } from '../queues/host-invitation.queue'
 
 async function deleteRekognitionFaceSafe(
   faceId: string | null | undefined,
@@ -756,6 +757,7 @@ export const faceVerificationAdminService = {
     })
 
     await faceRegistrationRepository.markSessionIndexed(sessionId)
+    signalHostInvitationActivity(targetUserId, 'face_verified')
     await resetFaceRegistrationRateLimits(targetUserId)
     await meService.invalidateUserCaches(targetUserId)
     await emitFaceRegistrationIndexed(targetUserId, sessionId)
@@ -874,6 +876,7 @@ export const faceVerificationAdminService = {
     const closedSessionId = await faceRegistrationRepository
       .markLatestFailedSessionIndexed(targetUserId)
       .catch(() => null)
+    signalHostInvitationActivity(targetUserId, 'face_verified')
     await resetFaceRegistrationRateLimits(targetUserId)
     await meService.invalidateUserCaches(targetUserId)
     await emitFaceRegistrationIndexed(targetUserId, closedSessionId ?? targetUserId)
@@ -1108,6 +1111,7 @@ export const faceVerificationAdminService = {
       userId: blockedUserId,
       rekognitionFaceId: faceId,
     })
+    signalHostInvitationActivity(blockedUserId, 'face_verified')
 
     await faceRegistrationService.onFaceProfileIndexed(blockedUserId).catch(() => {
       /* non-fatal: registration session may not exist */
