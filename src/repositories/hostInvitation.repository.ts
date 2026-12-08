@@ -39,10 +39,11 @@ export const hostInvitationRepository = {
   },
 
   /**
-   * First device id used by BOTH users (any linked account, device registry row, or session,
-   * revoked ones included), or null. `extraDeviceIdsForB` adds devices B is using right now
-   * that may not be recorded yet (the signup device). This is the same-device rule: it holds
-   * however each account was created (phone, email, Google, Apple...).
+   * First device id used by BOTH users (any linked account, device registry row, session
+   * (revoked included) or stable phone id), or null. `extraDeviceIdsForB` adds ids B is using
+   * right now that may not be recorded yet (the signup install id + stable phone id). This is
+   * the same-device rule: it holds however each account was created (phone, email, Google,
+   * Apple...), and with the stable id also across app reinstalls.
    */
   async findSharedDevice(
     userA: string,
@@ -56,10 +57,12 @@ export const hostInvitationRepository = {
         SELECT device_id FROM device_linked_accounts WHERE user_id = ${userA}::uuid
         UNION SELECT device_id FROM device_registry WHERE user_id = ${userA}::uuid
         UNION SELECT device_id FROM sessions WHERE user_id = ${userA}::uuid
+        UNION SELECT stable_device_id FROM user_stable_devices WHERE user_id = ${userA}::uuid
       ), b AS (
         SELECT device_id FROM device_linked_accounts WHERE user_id = ${userB}::uuid
         UNION SELECT device_id FROM device_registry WHERE user_id = ${userB}::uuid
         UNION SELECT device_id FROM sessions WHERE user_id = ${userB}::uuid
+        UNION SELECT stable_device_id FROM user_stable_devices WHERE user_id = ${userB}::uuid
         UNION SELECT unnest(${extras}::text[])
       )
       SELECT a.device_id FROM a INNER JOIN b ON b.device_id = a.device_id
@@ -69,17 +72,48 @@ export const hostInvitationRepository = {
     return rows[0]?.device_id ?? null
   },
 
-  /** Another invitee already signed up on this device (one invitation per device). */
+  /**
+   * Another invitee already signed up on this device (one invitation per device), matched by
+   * the install id or the stable phone id.
+   */
   async findOtherInviteeOnDevice(
-    deviceId: string,
+    ids: { deviceId: string | null; stableDeviceId: string | null },
     inviteeUserId: string,
     db: Db = prisma,
   ): Promise<string | null> {
+    const or: Prisma.HostInvitationWhereInput[] = []
+    if (ids.deviceId) or.push({ inviteeDeviceId: ids.deviceId })
+    if (ids.stableDeviceId) or.push({ inviteeStableDeviceId: ids.stableDeviceId })
+    if (or.length === 0) return null
     const row = await db.hostInvitation.findFirst({
-      where: { inviteeDeviceId: deviceId, inviteeUserId: { not: inviteeUserId } },
+      where: { OR: or, inviteeUserId: { not: inviteeUserId } },
       select: { inviteeUserId: true },
     })
     return row?.inviteeUserId ?? null
+  },
+
+  /**
+   * "First account on this phone" rule: any OTHER user (not `userId`) ever seen with one of
+   * these ids (linked account, device registry, session incl. revoked, stable phone id).
+   */
+  async findOtherAccountOnDevice(
+    userId: string,
+    deviceIds: string[],
+    db: Db = prisma,
+  ): Promise<string | null> {
+    const ids = deviceIds.filter((d) => d.trim() !== '')
+    if (ids.length === 0) return null
+    const rows = await db.$queryRaw<Array<{ user_id: string }>>`
+      SELECT user_id::text AS user_id FROM (
+        SELECT user_id, device_id FROM device_linked_accounts
+        UNION ALL SELECT user_id, device_id FROM device_registry
+        UNION ALL SELECT user_id, device_id FROM sessions
+        UNION ALL SELECT user_id, stable_device_id FROM user_stable_devices
+      ) d
+      WHERE d.device_id = ANY(${ids}::text[]) AND d.user_id <> ${userId}::uuid
+      LIMIT 1
+    `
+    return rows[0]?.user_id ?? null
   },
 
   /**
@@ -93,6 +127,7 @@ export const hostInvitationRepository = {
     status: HostInvitationStatus
     statusReason: string | null
     inviteeDeviceId: string | null
+    inviteeStableDeviceId: string | null
   }) {
     const now = new Date()
     const fields = {
@@ -102,6 +137,7 @@ export const hostInvitationRepository = {
       statusReason: data.statusReason,
       statusChangedAt: data.status === 'ACTIVE' ? null : now,
       inviteeDeviceId: data.inviteeDeviceId,
+      inviteeStableDeviceId: data.inviteeStableDeviceId,
       boundAt: now,
     }
     return prisma.hostInvitation.upsert({

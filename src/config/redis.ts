@@ -475,6 +475,12 @@ export const RedisKeys = {
    * the source of truth; the daily sweep re-adds every ACTIVE invitee. No TTL.
    */
   hostInvitationPending: () => 'host-invite:pending',
+  /**
+   * Stable device seen marker (SET NX, 24 h): the user was already recorded with this
+   * X-Stable-Device-Id today, so the DB upsert is skipped. See stableDevice.service.ts.
+   */
+  stableDeviceSeen: (userId: string, stableDeviceId: string) =>
+    `sdev:seen:${userId}:${stableDeviceId}`,
   /** Account deletion grace + permanent-delete windows (admin system settings). */
   accountDeletionConfig: () => 'account-deletion:config',
   userPaymentMethods: (userId: string) => `pmethods:${userId}`,

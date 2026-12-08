@@ -23,6 +23,7 @@ function shareLinkBase(request: FastifyRequest): string | null {
  * Host Invitation Bonus (prefix /invitation). Docs: docs/flow-md/host-invitation-flow.md
  *
  * GET /invitation/me            my invite code, share link, totals, task table
+ * GET /invitation/tasks         the 10 tasks with the current (admin-set) rewards
  * GET /invitation/invitees      people I invited, with per-task progress
  * GET /invitation/code/:code    who a code belongs to (signup screen check)
  * GET /invitation/open/:code    PUBLIC share link: 302 to the store (Android: install referrer)
@@ -38,6 +39,17 @@ export default async function invitationRoutes(app: FastifyInstance) {
       return reply.send(
         await hostInvitationService.getMine(request.userId!, shareLinkBase(request)),
       )
+    },
+  )
+
+  app.get(
+    '/tasks',
+    {
+      preHandler: preAuth,
+      schema: { tags: ['Invitation'], description: 'Task list with the current rewards' },
+    },
+    async (_request: FastifyRequest, reply: FastifyReply) => {
+      return reply.send(await hostInvitationService.getTasks())
     },
   )
 

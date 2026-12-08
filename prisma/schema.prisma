@@ -94,6 +94,7 @@ model User {
   otpDeliveryAudits             OtpDeliveryAudit[]
   sessions                      Session[]
   deviceRegistry                DeviceRegistry[]
+  stableDevices                 UserStableDevice[]
   auditLogs                     AuditLog[]
   ownedVipIds                   VipPublicId[]                  @relation("VipOwner")
   vipAssignments                UserVipAssignment[]
@@ -364,6 +365,22 @@ model DeviceRegistry {
   @@index([userId])
   @@index([userId, lastActiveAt])
   @@map("device_registry")
+}
+
+/// Stable per-PHONE id the app sends in the X-Stable-Device-Id header (Android ANDROID_ID,
+/// iOS Keychain UUID): unlike device_id (a per-install UUID) it survives an app reinstall /
+/// clear data. Recorded for every user seen with it. Used by the Host Invitation device rules.
+model UserStableDevice {
+  userId         String   @map("user_id") @db.Uuid
+  stableDeviceId String   @map("stable_device_id") @db.VarChar(128)
+  firstSeenAt    DateTime @default(now()) @map("first_seen_at")
+  lastSeenAt     DateTime @default(now()) @map("last_seen_at")
+
+  user User @relation(fields: [userId], references: [id], onDelete: Cascade)
+
+  @@id([userId, stableDeviceId])
+  @@index([stableDeviceId])
+  @@map("user_stable_devices")
 }
 
 // ─── 6b. DEVICE_LINKED_ACCOUNTS (accounts linked to a physical/device identifier) ───
@@ -1505,6 +1522,8 @@ model HostInvitation {
   statusChangedBy  String?              @map("status_changed_by") @db.Uuid
   /// Device the invitee completed signup on (same-device anti-fraud rule).
   inviteeDeviceId  String?              @map("invitee_device_id") @db.VarChar(255)
+  /// Stable hardware id of the signup phone (header X-Stable-Device-Id), when the app sent it.
+  inviteeStableDeviceId String?         @map("invitee_stable_device_id") @db.VarChar(128)
   boundAt          DateTime             @default(now()) @map("bound_at")
 
   faceVerified     Boolean              @default(false) @map("face_verified")
@@ -1527,6 +1546,7 @@ model HostInvitation {
   @@index([inviterUserId, pointsPaid(sort: Desc), inviteeUserId(sort: Desc)])
   @@index([status])
   @@index([inviteeDeviceId])
+  @@index([inviteeStableDeviceId])
   @@map("host_invitations")
 }
 

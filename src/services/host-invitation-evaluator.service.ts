@@ -140,7 +140,7 @@ export const hostInvitationEvaluatorService = {
       const shared = await hostInvitationRepository.findSharedDevice(
         inv.inviterUserId,
         inv.inviteeUserId,
-        inv.inviteeDeviceId ? [inv.inviteeDeviceId] : [],
+        [inv.inviteeDeviceId, inv.inviteeStableDeviceId].filter((v): v is string => !!v),
       )
       if (shared) {
         await prisma.$transaction(async (tx) => {

@@ -8,6 +8,7 @@ import {
   sessionService,
 } from '../services/session.service'
 import { deviceBanService } from '../services/device-ban.service'
+import { stableDeviceService } from '../services/stableDevice.service'
 import { userRepository } from '../repositories/user.repository'
 import { ensureUserMayAuthenticate } from '../utils/user-account-status'
 import { verifyAccess } from '../utils/jwt'
@@ -77,6 +78,9 @@ async function applyVerifiedAccessPayload(
   request.sessionId = payload.sessionId
 
   await deviceBanService.assertDeviceNotBanned(payload.deviceId, hot.deviceBanned)
+
+  // Stable per-phone id (X-Stable-Device-Id): recorded fire-and-forget, never awaited.
+  stableDeviceService.recordFromRequest(request, resolvedUserId)
 
   void lastActiveTracker(request, reply).catch(() => {
     /* non-fatal */

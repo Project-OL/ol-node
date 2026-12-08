@@ -25,6 +25,7 @@ import {
 } from '../queues/host-invitation.queue'
 import { hostInvitationRepository } from '../repositories/hostInvitation.repository'
 import { hostInvitationConfigService, tasksForConfig } from './hostInvitationConfig.service'
+import { parseStableDeviceId, stableDeviceService } from './stableDevice.service'
 import { buildUserDisplayName } from '../utils/user-display'
 import { rootLogger } from '../utils/rootLogger'
 
@@ -32,7 +33,10 @@ const log = rootLogger.child({ module: 'host-invitation' })
 
 export type InviteBindOutcome = {
   status: 'BOUND' | 'INELIGIBLE'
-  /** Set when INELIGIBLE: NO_DEVICE_ID | SHARED_DEVICE | DEVICE_ALREADY_INVITED. */
+  /**
+   * Set when INELIGIBLE: NO_DEVICE_ID | SHARED_DEVICE | DEVICE_ALREADY_INVITED |
+   * DEVICE_HAS_OTHER_ACCOUNT.
+   */
   reason: string | null
   inviter: { publicId: string; displayName: string; avatarUrl: string | null }
 }
@@ -243,22 +247,40 @@ export const hostInvitationService = {
   async bindAtSignup(params: {
     inviteeUserId: string
     inviteCode: string
+    /** App install id (`deviceId` in the auth body / session); resets on reinstall. */
     deviceId: string | null
+    /** Stable phone id (`X-Stable-Device-Id`: Android ANDROID_ID / iOS Keychain UUID). */
+    stableDeviceId?: string | null
   }): Promise<InviteBindOutcome> {
     const inviter = await resolveInviter(params.inviteCode, params.inviteeUserId)
     const deviceId = params.deviceId?.trim() || null
+    const stableDeviceId = parseStableDeviceId(params.stableDeviceId)
+    if (stableDeviceId) {
+      // Recorded now (not only by the auth hook) so later signups on this phone see it.
+      await stableDeviceService.record(params.inviteeUserId, stableDeviceId).catch((err) => {
+        log.warn({ err, inviteeUserId: params.inviteeUserId }, 'stable device record failed')
+      })
+    }
+    const ids = [deviceId, stableDeviceId].filter((v): v is string => !!v)
 
     let reason: string | null = null
-    if (!deviceId) {
+    if (ids.length === 0) {
       reason = 'NO_DEVICE_ID'
     } else if (
-      await hostInvitationRepository.findSharedDevice(inviter.id, params.inviteeUserId, [deviceId])
+      await hostInvitationRepository.findSharedDevice(inviter.id, params.inviteeUserId, ids)
     ) {
       reason = 'SHARED_DEVICE'
     } else if (
-      await hostInvitationRepository.findOtherInviteeOnDevice(deviceId, params.inviteeUserId)
+      await hostInvitationRepository.findOtherInviteeOnDevice(
+        { deviceId, stableDeviceId },
+        params.inviteeUserId,
+      )
     ) {
       reason = 'DEVICE_ALREADY_INVITED'
+    } else if (await hostInvitationRepository.findOtherAccountOnDevice(params.inviteeUserId, ids)) {
+      // Only the first account on a phone can be an invited host (a second signup with a new
+      // number / email on the same phone is not a new host).
+      reason = 'DEVICE_HAS_OTHER_ACCOUNT'
     }
     const status: HostInvitationStatus = reason ? 'INELIGIBLE' : 'ACTIVE'
 
@@ -269,6 +291,7 @@ export const hostInvitationService = {
       status,
       statusReason: reason,
       inviteeDeviceId: deviceId,
+      inviteeStableDeviceId: stableDeviceId,
     })
     try {
       if (status === 'ACTIVE') await markHostInvitationPending(params.inviteeUserId)
@@ -339,6 +362,17 @@ export const hostInvitationService = {
     }
   },
 
+  /** GET /invitation/tasks: the task table with the current rewards (for a dynamic page). */
+  async getTasks() {
+    const config = await hostInvitationConfigService.getConfig()
+    return {
+      enabled: config.enabled,
+      maxRewardPointsPerInvite: config.maxRewardPointsPerInvite,
+      liveDailyCapMinutes: config.liveDailyCapMinutes,
+      tasks: taskReference(tasksForConfig(config)),
+    }
+  },
+
   /** GET /invitation/invitees: the inviter's list (device / admin fields left out). */
   async listMyInvitees(userId: string, query: ListQuery) {
     const page = await listInvitees(userId, query)
@@ -368,6 +402,7 @@ export const hostInvitationService = {
             statusReason: invitedByRow.statusReason,
             boundAt: invitedByRow.boundAt.toISOString(),
             inviteeDeviceId: invitedByRow.inviteeDeviceId,
+            inviteeStableDeviceId: invitedByRow.inviteeStableDeviceId,
             rewardsPaidCount: invitedByRow.rewardsPaidCount,
             pointsPaid: invitedByRow.pointsPaid.toString(),
           }
