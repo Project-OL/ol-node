@@ -10,6 +10,7 @@ import { guardianService } from './guardian.service'
 import { privacyService } from './privacy.service'
 import { isBlockedEitherWay } from '../utils/block-relationship'
 import { buildUserDisplayName, formatUserName } from '../utils/user-display'
+import { findScheduledDeletionUserIds } from '../utils/scheduled-deletion'
 
 export interface AuditMeta {
   request?: { ip?: string; headers?: Record<string, string | undefined> }
@@ -52,12 +53,14 @@ type VisitRowLike = {
 async function buildVisitCards(items: VisitRowLike[]): Promise<UserCardWithVisit[]> {
   const userIds = items.map((i) => i.user.id)
 
-  const [levels, subscriberCounts, superHostMap, guardianMap] = await Promise.all([
-    walletLevelService.getDisplayLevelsForUsers(userIds),
-    userSubscriberRepository.countSubscribersForCreators(userIds),
-    superHostService.isSuperHostBulk(userIds),
-    guardianService.getActiveGuardianSummariesBulk(userIds),
-  ])
+  const [levels, subscriberCounts, superHostMap, guardianMap, scheduledDeletion] =
+    await Promise.all([
+      walletLevelService.getDisplayLevelsForUsers(userIds),
+      userSubscriberRepository.countSubscribersForCreators(userIds),
+      superHostService.isSuperHostBulk(userIds),
+      guardianService.getActiveGuardianSummariesBulk(userIds),
+      findScheduledDeletionUserIds(userIds),
+    ])
 
   return items.map((row) => {
     const user = row.user
@@ -87,6 +90,7 @@ async function buildVisitCards(items: VisitRowLike[]): Promise<UserCardWithVisit
       isFriend: false,
       isSuperHost: superHostMap.get(user.id) ?? false,
       activeGuardian: guardianMap.get(user.id) ?? null,
+      scheduledDeletion: scheduledDeletion.has(user.id),
       visitedAt: row.visit.visitedAt,
     }
   })

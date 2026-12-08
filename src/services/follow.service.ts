@@ -10,6 +10,7 @@ import { superHostService } from './super-host.service'
 import { guardianService } from './guardian.service'
 import { assertNotBlockedEitherWay } from '../utils/block-relationship'
 import { buildUserDisplayName, formatUserName } from '../utils/user-display'
+import { findScheduledDeletionUserIds } from '../utils/scheduled-deletion'
 
 export interface AuditMeta {
   request?: { ip?: string; headers?: Record<string, string | undefined> }
@@ -52,9 +53,10 @@ async function toUserCards(
   // Batched enrichment: one Redis pipeline + one DB query per lookup kind instead
   // of two lookups per list item (N+1).
   const ids = items.map((i) => i.user.id)
-  const [superHostMap, guardianMap] = await Promise.all([
+  const [superHostMap, guardianMap, scheduledDeletion] = await Promise.all([
     superHostService.isSuperHostBulk(ids),
     guardianService.getActiveGuardianSummariesBulk(ids),
+    findScheduledDeletionUserIds(ids),
   ])
 
   return items.map(({ user, isFollowing, isFollowedBy }) => {
@@ -87,6 +89,7 @@ async function toUserCards(
       isFriend,
       isSuperHost: superHostMap.get(user.id) ?? false,
       activeGuardian: guardianMap.get(user.id) ?? null,
+      scheduledDeletion: scheduledDeletion.has(user.id),
     }
   })
 }

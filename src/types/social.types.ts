@@ -64,6 +64,11 @@ export type UserCard = {
   acceptVideoCalls?: boolean
   /** Alias for acceptVideoCalls (additive). */
   isVideoCallEnabled?: boolean
+  /**
+   * True while this user's account deletion is scheduled (`users.status = deactivating`).
+   * The user stays listed; the app marks them separately. Cleared if they log back in.
+   */
+  scheduledDeletion?: boolean
   /** Platform-admin labels plus derived status tags (coinseller, gift collection, VIP, rich tier). */
   adminTags?: string[]
   /** Paid VIP membership (Diamond/SVIP); cosmetic flags mirror `isActive`. */

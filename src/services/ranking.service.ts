@@ -27,6 +27,30 @@ import {
   type PlatformRankingPeriod,
 } from '../utils/periodKeys'
 import type { RankingBoardParam, RankingListQuery } from '../models/ranking.schemas'
+import { findScheduledDeletionUserIds } from '../utils/scheduled-deletion'
+
+/**
+ * User boards (host/rich/gift): `user.scheduledDeletion` per request, outside the cached list.
+ * Mystery-rank rows stay untagged so the flag cannot reveal who is behind them.
+ */
+async function tagRankingScheduledDeletion<
+  T extends { entityId: string; user?: Record<string, unknown> },
+>(items: T[]): Promise<T[]> {
+  const userRows = items.filter((i) => i.user && i.user.mysteryRank !== true)
+  if (userRows.length === 0) return items
+  const scheduled = await findScheduledDeletionUserIds(userRows.map((i) => i.entityId))
+  return items.map((i) =>
+    i.user
+      ? {
+          ...i,
+          user: {
+            ...i.user,
+            scheduledDeletion: i.user.mysteryRank !== true && scheduled.has(i.entityId),
+          },
+        }
+      : i,
+  )
+}
 
 const BOARD_MAP: Record<RankingBoardParam, RankingBoard> = {
   host: RankingBoard.HOST,
@@ -408,7 +432,7 @@ export const rankingService = {
       periodKey,
       country,
       endsAt: endsAt.toISOString(),
-      items,
+      items: await tagRankingScheduledDeletion(items),
       nextCursor,
       me: {
         entityId: meEntityId,

@@ -1,8 +1,13 @@
 import type { Prisma } from '@prisma/client'
 import { prisma } from '../config/database'
 
-export const DEFAULT_GRACE_PERIOD_DAYS = 30
+/**
+ * One grace period: a scheduled account is deleted `DEFAULT_DELETION_PERIOD_DAYS` after the request,
+ * and logging in at any point before that cancels it. `grace_period_days` is kept equal to
+ * `deletion_period_days` (legacy column, still returned to older clients).
+ */
 export const DEFAULT_DELETION_PERIOD_DAYS = 45
+export const DEFAULT_GRACE_PERIOD_DAYS = DEFAULT_DELETION_PERIOD_DAYS
 
 export const accountDeletionConfigRepository = {
   async getOrCreate() {

@@ -10,6 +10,7 @@ import { invalidateSocialCountsCache } from './follow.service'
 import { followRepository } from '../repositories/follow.repository'
 
 import { formatUserName, resolveDisplayPublicId } from '../utils/user-display'
+import { findScheduledDeletionUserIds } from '../utils/scheduled-deletion'
 
 export type BlockListItem = {
   id: string
@@ -24,6 +25,8 @@ export type BlockListItem = {
     name: string
     /** Display URL for the blocked user’s avatar (same as User.avatarUrl). */
     avatarUrl: string | null
+    /** True while the blocked user's account deletion is scheduled (set per request). */
+    scheduledDeletion?: boolean
   }
 }
 
@@ -145,7 +148,7 @@ export const blockService = {
       const cached = await cacheService.get(RedisKeys.blockList(blockerId))
       if (cached) {
         const parsed = JSON.parse(cached) as PaginatedBlockList
-        return sliceBlockListFromCache(parsed, input.limit)
+        return tagBlockedScheduledDeletion(sliceBlockListFromCache(parsed, input.limit))
       }
     }
     const raw = await blockRepository.getBlockList(
@@ -174,6 +177,17 @@ export const blockService = {
     if (!input.search && !input.cursor) {
       await cacheService.set(RedisKeys.blockList(blockerId), JSON.stringify(result), BLOCK_LIST_TTL)
     }
-    return result
+    return tagBlockedScheduledDeletion(result)
   },
+}
+
+async function tagBlockedScheduledDeletion(list: PaginatedBlockList): Promise<PaginatedBlockList> {
+  const scheduled = await findScheduledDeletionUserIds(list.blocks.map((b) => b.blocked.id))
+  return {
+    ...list,
+    blocks: list.blocks.map((b) => ({
+      ...b,
+      blocked: { ...b.blocked, scheduledDeletion: scheduled.has(b.blocked.id) },
+    })),
+  }
 }

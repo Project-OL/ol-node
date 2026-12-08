@@ -1,8 +1,6 @@
 import { redisClient, RedisKeys, ACCOUNT_DELETION_CONFIG_TTL } from '../config/redis'
-import { AppError } from '../middlewares/errorHandler'
 import {
   DEFAULT_DELETION_PERIOD_DAYS,
-  DEFAULT_GRACE_PERIOD_DAYS,
   accountDeletionConfigRepository,
 } from '../repositories/accountDeletionConfig.repository'
 import type { AccountDeletionConfigUpdateInput } from '../models/accountDeletionConfig.schemas'
@@ -10,27 +8,26 @@ import type { AccountDeletionConfigUpdateInput } from '../models/accountDeletion
 const MIN_DAYS = 1
 const MAX_DAYS = 365
 
+/**
+ * Single grace period (admin-configurable, default 45 days). `gracePeriodDays` is always equal to
+ * `deletionPeriodDays`; it stays in the DTO so older admin builds and the app keep working.
+ */
 export type AccountDeletionConfigDto = {
   gracePeriodDays: number
   deletionPeriodDays: number
   updatedAt: string
 }
 
-function clampDays(n: number, fallback: number): number {
-  if (!Number.isFinite(n) || n < MIN_DAYS) return fallback
+function clampDays(n: number | null | undefined, fallback: number): number {
+  if (typeof n !== 'number' || !Number.isFinite(n) || n < MIN_DAYS) return fallback
   return Math.min(MAX_DAYS, Math.max(MIN_DAYS, Math.trunc(n)))
 }
 
-function serialize(row: {
-  gracePeriodDays: number
-  deletionPeriodDays: number
-  updatedAt: Date
-}): AccountDeletionConfigDto {
-  const gracePeriodDays = clampDays(row.gracePeriodDays, DEFAULT_GRACE_PERIOD_DAYS)
-  const deletionPeriodDays = clampDays(row.deletionPeriodDays, DEFAULT_DELETION_PERIOD_DAYS)
+function serialize(row: { deletionPeriodDays: number; updatedAt: Date }): AccountDeletionConfigDto {
+  const days = clampDays(row.deletionPeriodDays, DEFAULT_DELETION_PERIOD_DAYS)
   return {
-    gracePeriodDays,
-    deletionPeriodDays: Math.max(deletionPeriodDays, gracePeriodDays),
+    gracePeriodDays: days,
+    deletionPeriodDays: days,
     updatedAt: row.updatedAt.toISOString(),
   }
 }
@@ -43,10 +40,9 @@ export const accountDeletionConfigService = {
       if (hit) {
         const parsed = JSON.parse(hit) as AccountDeletionConfigDto
         if (
-          typeof parsed.gracePeriodDays === 'number' &&
           typeof parsed.deletionPeriodDays === 'number' &&
-          parsed.gracePeriodDays >= MIN_DAYS &&
-          parsed.deletionPeriodDays >= parsed.gracePeriodDays
+          parsed.deletionPeriodDays >= MIN_DAYS &&
+          parsed.gracePeriodDays === parsed.deletionPeriodDays
         ) {
           return parsed
         }
@@ -65,19 +61,17 @@ export const accountDeletionConfigService = {
     return dto
   },
 
-  async getPeriods(): Promise<{ gracePeriodDays: number; deletionPeriodDays: number }> {
+  /** Days from the request until permanent deletion (login before then cancels it). */
+  async getDeletionPeriodDays(): Promise<number> {
     try {
       const cfg = await accountDeletionConfigService.getConfig()
-      return {
-        gracePeriodDays: cfg.gracePeriodDays,
-        deletionPeriodDays: cfg.deletionPeriodDays,
-      }
+      return cfg.deletionPeriodDays
     } catch (err) {
-      console.warn('[account-deletion-config] using 30/45 day fallback', err)
-      return {
-        gracePeriodDays: DEFAULT_GRACE_PERIOD_DAYS,
-        deletionPeriodDays: DEFAULT_DELETION_PERIOD_DAYS,
-      }
+      console.warn(
+        `[account-deletion-config] using ${DEFAULT_DELETION_PERIOD_DAYS}-day fallback`,
+        err,
+      )
+      return DEFAULT_DELETION_PERIOD_DAYS
     }
   },
 
@@ -85,31 +79,24 @@ export const accountDeletionConfigService = {
     await redisClient.del(RedisKeys.accountDeletionConfig())
   },
 
+  /**
+   * `deletionPeriodDays` sets the one period. A body with only `gracePeriodDays` (older admin
+   * builds) sets it too; when both are sent, `deletionPeriodDays` wins.
+   */
   async updateConfig(
     adminUserId: string,
     input: AccountDeletionConfigUpdateInput,
   ): Promise<AccountDeletionConfigDto> {
     const current = await accountDeletionConfigService.getConfig()
-    const gracePeriodDays = clampDays(
-      input.gracePeriodDays ?? current.gracePeriodDays,
-      DEFAULT_GRACE_PERIOD_DAYS,
-    )
-    const deletionPeriodDays = clampDays(
-      input.deletionPeriodDays ?? current.deletionPeriodDays,
+    const days = clampDays(
+      input.deletionPeriodDays ?? input.gracePeriodDays ?? current.deletionPeriodDays,
       DEFAULT_DELETION_PERIOD_DAYS,
     )
-    if (deletionPeriodDays < gracePeriodDays) {
-      throw new AppError(
-        400,
-        `deletionPeriodDays (${deletionPeriodDays}) must be greater than or equal to gracePeriodDays (${gracePeriodDays})`,
-        'INVALID_DELETION_PERIOD',
-      )
-    }
 
     await accountDeletionConfigRepository.getOrCreate()
     const row = await accountDeletionConfigRepository.update({
-      gracePeriodDays,
-      deletionPeriodDays,
+      gracePeriodDays: days,
+      deletionPeriodDays: days,
       updatedByUserId: adminUserId,
     })
     await accountDeletionConfigService.bustCache()

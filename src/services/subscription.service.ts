@@ -40,6 +40,7 @@ import { walletService } from './wallet.service'
 import { syncLevelCacheFromApplyResult, type LevelApplyResult } from './user-level.service'
 import { assertNotBlockedEitherWay, isBlockedEitherWay } from '../utils/block-relationship'
 import { isUniqueViolation } from '../utils/txRetry'
+import { withScheduledDeletion } from '../utils/scheduled-deletion'
 
 async function bustAgentCommissionIfNeeded(agentUserId: string | null): Promise<void> {
   if (!agentUserId) return
@@ -537,6 +538,7 @@ export const subscriptionService = {
       displayName: string
       avatarUrl: string | null
       country: string | null
+      scheduledDeletion: boolean
     }>
     nextCursor: string | null
   }> {
@@ -566,7 +568,7 @@ export const subscriptionService = {
         country: r.creator.country,
       }
     })
-    return { items, nextCursor }
+    return { items: await withScheduledDeletion(items, (i) => i.userId), nextCursor }
   },
 
   async listMySubscribers(
@@ -583,6 +585,7 @@ export const subscriptionService = {
       displayName: string
       avatarUrl: string | null
       country: string | null
+      scheduledDeletion: boolean
     }>
     nextCursor: string | null
   }> {
@@ -612,7 +615,7 @@ export const subscriptionService = {
         country: r.subscriber.country,
       }
     })
-    return { items, nextCursor }
+    return { items: await withScheduledDeletion(items, (i) => i.userId), nextCursor }
   },
 
   async getActiveSubscriberCountByPublicId(publicId: number): Promise<number> {

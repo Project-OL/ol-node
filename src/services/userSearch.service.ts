@@ -21,6 +21,7 @@ import { RedisKeys } from '../config/redis'
 import { env } from '../config/env'
 import { singleflight } from '../utils/singleflight'
 import { composePublicAdminTags } from '../utils/adminTags'
+import { isScheduledDeletionStatus } from '../utils/scheduled-deletion'
 import { coinTradingService } from './coinTrading.service'
 
 type SearchCardShared = Pick<
@@ -142,6 +143,8 @@ export type ResolvedPublicIdentity = {
   liveStreamId: string | null
   acceptVideoCalls: boolean
   isVideoCallEnabled: boolean
+  /** True while the account is scheduled for deletion (still listed; the app marks it). */
+  scheduledDeletion: boolean
 }
 
 export const userSearchService = {
@@ -158,7 +161,7 @@ export const userSearchService = {
       throw new AppError(400, 'Invalid public ID', 'INVALID_PUBLIC_ID')
     }
     const user = await userRepository.findByPublicId(numericId)
-    if (!user) return null
+    if (!user || user.status === 'deleted') return null
 
     const [presence, acceptVideoCalls] = await Promise.all([
       viewerId
@@ -190,6 +193,7 @@ export const userSearchService = {
       liveStreamId: presence.liveStreamId,
       acceptVideoCalls,
       isVideoCallEnabled: acceptVideoCalls,
+      scheduledDeletion: isScheduledDeletionStatus(user.status),
     }
   },
 
@@ -199,7 +203,7 @@ export const userSearchService = {
       throw new AppError(400, 'Invalid public ID', 'INVALID_PUBLIC_ID')
     }
     const user = await userRepository.findByPublicId(numericId)
-    if (!user) {
+    if (!user || user.status === 'deleted') {
       return null
     }
 
@@ -262,6 +266,7 @@ export const userSearchService = {
       acceptVideoCalls: shared.acceptVideoCalls,
       isVideoCallEnabled: shared.acceptVideoCalls,
       agencyTag: shared.agencyTag,
+      scheduledDeletion: isScheduledDeletionStatus(user.status),
       adminTags: composePublicAdminTags({
         stored: user.adminTags ?? [],
         isAgency: Boolean(user.isAgent),
