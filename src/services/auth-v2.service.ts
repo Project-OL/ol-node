@@ -43,6 +43,7 @@ import { avatarResizeService } from './avatar-resize.service'
 import { ensureUserMayAuthenticate } from '../utils/user-account-status'
 import { normalizeAuthIdentifier, normalizeEmail } from '../utils/auth-identifier'
 import { hostInvitationService } from './host-invitation.service'
+import { stableDeviceIdFromHeaders } from './stableDevice.service'
 
 const SIGNUP_VERIFIED_TTL = 300
 
@@ -269,6 +270,7 @@ export const authV2Service = {
           inviteeUserId: userId,
           inviteCode: data.inviteCode,
           deviceId: data.deviceId?.trim() || null,
+          stableDeviceId: stableDeviceIdFromHeaders(request?.headers),
         })
       : null
     await userRepository.updateProfile(userId, {

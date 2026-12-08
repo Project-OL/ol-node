@@ -13,6 +13,7 @@ import { afterAll, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { prisma } from '../../src/config/database'
 import { redisClient, RedisKeys } from '../../src/config/redis'
 import { hostInvitationService } from '../../src/services/host-invitation.service'
+import { stableDeviceService } from '../../src/services/stableDevice.service'
 import { hostInvitationEvaluatorService } from '../../src/services/host-invitation-evaluator.service'
 import { hostInvitationRepository } from '../../src/repositories/hostInvitation.repository'
 import { closeHostInvitationQueue } from '../../src/queues/host-invitation.queue'
@@ -226,6 +227,150 @@ describe('binding at signup', () => {
   })
 })
 
+describe('stable device id (X-Stable-Device-Id, survives reinstall)', () => {
+  const stable = () => `android-${rid()}${rid()}`
+
+  it('inviter seen on this phone under another install id → SHARED_DEVICE', async () => {
+    const inviter = await makeUser()
+    const phone = stable()
+    await stableDeviceService.record(inviter.id, phone)
+    const invitee = await makeUser({ status: 'new' })
+    const out = await hostInvitationService.bindAtSignup({
+      inviteeUserId: invitee.id,
+      inviteCode: inviter.defaultPublicId.toString(),
+      deviceId: `fresh-install-${rid()}`,
+      stableDeviceId: phone,
+    })
+    expect(out).toMatchObject({ status: 'INELIGIBLE', reason: 'SHARED_DEVICE' })
+    const row = await prisma.hostInvitation.findUniqueOrThrow({
+      where: { inviteeUserId: invitee.id },
+    })
+    expect(row.inviteeStableDeviceId).toBe(phone)
+  })
+
+  it('reinstall + new number: second invitee on the phone → DEVICE_ALREADY_INVITED', async () => {
+    const inviter = await makeUser()
+    const code = inviter.defaultPublicId.toString()
+    const phone = stable()
+    const first = await makeUser({ status: 'new' })
+    const second = await makeUser({ status: 'new' })
+    expect(
+      await hostInvitationService.bindAtSignup({
+        inviteeUserId: first.id,
+        inviteCode: code,
+        deviceId: `install-a-${rid()}`,
+        stableDeviceId: phone,
+      }),
+    ).toMatchObject({ status: 'BOUND' })
+    const out = await hostInvitationService.bindAtSignup({
+      inviteeUserId: second.id,
+      inviteCode: code,
+      deviceId: `install-b-${rid()}`,
+      stableDeviceId: phone,
+    })
+    expect(out).toMatchObject({ status: 'INELIGIBLE', reason: 'DEVICE_ALREADY_INVITED' })
+  })
+
+  it('another (non-invited) account already on the phone → DEVICE_HAS_OTHER_ACCOUNT', async () => {
+    const inviter = await makeUser()
+    const phone = stable()
+    const earlier = await makeUser()
+    await stableDeviceService.record(earlier.id, phone)
+    const invitee = await makeUser({ status: 'new' })
+    const out = await hostInvitationService.bindAtSignup({
+      inviteeUserId: invitee.id,
+      inviteCode: inviter.defaultPublicId.toString(),
+      deviceId: `install-${rid()}`,
+      stableDeviceId: phone,
+    })
+    expect(out).toMatchObject({ status: 'INELIGIBLE', reason: 'DEVICE_HAS_OTHER_ACCOUNT' })
+
+    // Same rule through the install id alone (no stable id sent by an old app build).
+    const install = `install-${rid()}`
+    await prisma.deviceLinkedAccount.create({ data: { deviceId: install, userId: earlier.id } })
+    const invitee2 = await makeUser({ status: 'new' })
+    const out2 = await hostInvitationService.bindAtSignup({
+      inviteeUserId: invitee2.id,
+      inviteCode: inviter.defaultPublicId.toString(),
+      deviceId: install,
+    })
+    expect(out2).toMatchObject({ status: 'INELIGIBLE', reason: 'DEVICE_HAS_OTHER_ACCOUNT' })
+  })
+
+  it('stable id alone is enough to bind; a malformed one is ignored', async () => {
+    const inviter = await makeUser()
+    const code = inviter.defaultPublicId.toString()
+    const a = await makeUser({ status: 'new' })
+    expect(
+      await hostInvitationService.bindAtSignup({
+        inviteeUserId: a.id,
+        inviteCode: code,
+        deviceId: null,
+        stableDeviceId: stable(),
+      }),
+    ).toMatchObject({ status: 'BOUND' })
+    const b = await makeUser({ status: 'new' })
+    expect(
+      await hostInvitationService.bindAtSignup({
+        inviteeUserId: b.id,
+        inviteCode: code,
+        deviceId: null,
+        stableDeviceId: 'bad id!',
+      }),
+    ).toMatchObject({ status: 'INELIGIBLE', reason: 'NO_DEVICE_ID' })
+  })
+
+  it('payout re-check: inviter later seen on the invitee phone → INELIGIBLE, nothing paid', async () => {
+    const inviter = await makeUser()
+    const invitee = await makeUser({ status: 'new' })
+    const phone = stable()
+    await hostInvitationService.bindAtSignup({
+      inviteeUserId: invitee.id,
+      inviteCode: inviter.defaultPublicId.toString(),
+      deviceId: `install-${rid()}`,
+      stableDeviceId: phone,
+    })
+    await prisma.user.update({ where: { id: invitee.id }, data: { status: 'active' } })
+    await prisma.hostInvitation.update({
+      where: { inviteeUserId: invitee.id },
+      data: { boundAt: new Date(Date.now() - 86_400_000) },
+    })
+    await prisma.agencyApplicationKyc.create({ data: { userId: invitee.id, faceVerified: true } })
+    await creditPoints(invitee.id, [{ txType: 'GIFT_RECEIVE', amount: 500_000n }])
+    await stableDeviceService.record(inviter.id, phone)
+    await hostInvitationEvaluatorService.evaluate(invitee.id)
+    const row = await prisma.hostInvitation.findUniqueOrThrow({
+      where: { inviteeUserId: invitee.id },
+    })
+    expect(row).toMatchObject({ status: 'INELIGIBLE', statusReason: 'SHARED_DEVICE' })
+    expect(await inviterRewardRows(inviter.id)).toHaveLength(0)
+  })
+
+  it('recordFromRequest stores the header once per user + phone', async () => {
+    const u = await makeUser()
+    const phone = stable()
+    await redisClient.del(RedisKeys.stableDeviceSeen(u.id, phone))
+    const req = { headers: { 'x-stable-device-id': phone } } as never
+    stableDeviceService.recordFromRequest(req, u.id)
+    stableDeviceService.recordFromRequest(req, u.id)
+    for (let i = 0; i < 50; i++) {
+      if (await prisma.userStableDevice.count({ where: { userId: u.id } })) break
+      await new Promise((r) => setTimeout(r, 20))
+    }
+    expect(await prisma.userStableDevice.findMany({ where: { userId: u.id } })).toMatchObject([
+      { stableDeviceId: phone },
+    ])
+  })
+
+  it('GET /invitation/tasks data: 10 tasks with the current rewards', async () => {
+    const t = await hostInvitationService.getTasks()
+    expect(t.tasks).toHaveLength(10)
+    expect(t.maxRewardPointsPerInvite).toBe(
+      t.tasks.reduce((s, x) => s + Number(x.rewardPoints), 0).toString(),
+    )
+  })
+})
+
 describe('progress sources', () => {
   it('receiving counts gift / lucky / video-call / chat credits since binding only', async () => {
     const { invitee, boundAt } = await boundPair()
@@ -276,14 +421,14 @@ describe('progress sources', () => {
       )
     await makeStream(invitee.id, day(1, 1), day(1, 3), 2 * H, 'PARTY')
     await makeStream(invitee.id, day(2, 1), day(2, 4), 3 * H, 'PARTY')
-    expect(
-      await hostInvitationRepository.liveSecondsCappedSince(invitee.id, boundAt, 3 * H),
-    ).toBe(0n)
+    expect(await hostInvitationRepository.liveSecondsCappedSince(invitee.id, boundAt, 3 * H)).toBe(
+      0n,
+    )
     // A party room on the same day does not eat into the video daily cap either.
     await makeStream(invitee.id, day(2, 10), day(2, 11), 1 * H, 'VIDEO')
-    expect(
-      await hostInvitationRepository.liveSecondsCappedSince(invitee.id, boundAt, 3 * H),
-    ).toBe(BigInt(1 * H))
+    expect(await hostInvitationRepository.liveSecondsCappedSince(invitee.id, boundAt, 3 * H)).toBe(
+      BigInt(1 * H),
+    )
   })
 })
 
@@ -639,11 +784,19 @@ describe('earnings + admin platform views', () => {
     const nobody = await hostInvitationService.adminListAll({ limit: 10, inviter: '1' })
     expect(nobody.items).toEqual([])
 
-    const top = await hostInvitationService.adminTopInviters({ sort: 'ineligible', limit: 100, from })
+    const top = await hostInvitationService.adminTopInviters({
+      sort: 'ineligible',
+      limit: 100,
+      from,
+    })
     const me = top.items.find((i) => i.inviter.userId === inviter.id)!
     expect(me).toMatchObject({ invited: 3, active: 2, ineligible: 1, ineligiblePercent: 33 })
     expect(me.pointsPaid).toBe('10000')
-    const byPoints = await hostInvitationService.adminTopInviters({ sort: 'points', limit: 100, from })
+    const byPoints = await hostInvitationService.adminTopInviters({
+      sort: 'points',
+      limit: 100,
+      from,
+    })
     expect(byPoints.items[0]!.rank).toBe(1)
   })
 })
