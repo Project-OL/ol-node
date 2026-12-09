@@ -29,10 +29,10 @@ describe('HTTP: GET /invitation/open/:code (public share link)', () => {
     await app.close()
   })
 
-  it('Android: 302 to the Play Store with the code as install referrer', async () => {
+  it('?direct=1 Android: 302 to the Play Store with the code as install referrer', async () => {
     const res = await app.inject({
       method: 'GET',
-      url: '/invitation/open/34216589',
+      url: '/invitation/open/34216589?direct=1',
       headers: { 'user-agent': 'Mozilla/5.0 (Linux; Android 14)' },
     })
     expect(res.statusCode).toBe(302)
@@ -42,26 +42,77 @@ describe('HTTP: GET /invitation/open/:code (public share link)', () => {
     expect(res.headers['cache-control']).toBe('no-store')
   })
 
-  it('iPhone: 302 to the App Store', async () => {
+  it('?direct=1 iPhone: 302 to the App Store', async () => {
     const res = await app.inject({
       method: 'GET',
-      url: '/invitation/open/34216589',
+      url: '/invitation/open/34216589?direct=1',
       headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)' },
     })
     expect(res.statusCode).toBe(302)
     expect(res.headers.location).toBe('https://apps.apple.com/app/id123')
   })
 
-  it('rejects a non-numeric code (no redirect injection)', async () => {
-    const res = await app.inject({ method: 'GET', url: '/invitation/open/%2F%2Fevil.example' })
-    expect(res.statusCode).toBe(400)
-    expect(res.json().code).toBe('INVALID_INVITE_CODE')
+  it('iPhone: landing page that copies the code, App Store button first', async () => {
+    const res = await app.inject({
+      method: 'GET',
+      url: '/invitation/open/34216589',
+      headers: { 'user-agent': 'Mozilla/5.0 (iPhone; CPU iPhone OS 17_0)' },
+    })
+    expect(res.statusCode).toBe(200)
+    expect(res.headers['content-type']).toContain('text/html')
+    expect(res.headers['cache-control']).toBe('no-store')
+    const csp = String(res.headers['content-security-policy'])
+    expect(csp).toContain("default-src 'none'")
+    const nonce = /script-src 'nonce-([^']+)'/.exec(csp)?.[1]
+    expect(nonce).toBeTruthy()
+    expect(res.body).toContain(`<script nonce="${nonce}">`)
+    expect(res.body).toContain('"OFFOO-INVITE:34216589"')
+    expect(res.body).toContain('https://apps.apple.com/app/id123')
+    expect(res.body).toContain('referrer=invite_code%3D34216589')
+    expect(res.body.indexOf('data-go="ios"')).toBeLessThan(res.body.indexOf('data-go="play"'))
   })
 
-  it('404 when no store link is configured', async () => {
+  it('Android: Play button first, APK offered when one is uploaded', async () => {
+    getPublicConfig.mockResolvedValue({
+      ios: null,
+      playStore: 'https://play.google.com/store/apps/details?id=com.offoo.live',
+      android: {
+        url: 'https://cdn.example/app.apk',
+        versionName: '1',
+        sizeBytes: 1,
+        uploadedAt: '',
+      },
+    })
+    const res = await app.inject({
+      method: 'GET',
+      url: '/invitation/open/34216589',
+      headers: { 'user-agent': 'Mozilla/5.0 (Linux; Android 14)' },
+    })
+    expect(res.statusCode).toBe(200)
+    expect(res.body).not.toContain('data-go="ios"')
+    expect(res.body.indexOf('data-go="play"')).toBeLessThan(res.body.indexOf('data-go="apk"'))
+    expect(res.body).toContain('https://cdn.example/app.apk')
+  })
+
+  it('rejects a non-numeric code (no redirect or HTML injection)', async () => {
+    for (const url of [
+      '/invitation/open/%2F%2Fevil.example',
+      '/invitation/open/%3Cscript%3E',
+      '/invitation/open/%2F%2Fevil.example?direct=1',
+    ]) {
+      const res = await app.inject({ method: 'GET', url })
+      expect(res.statusCode).toBe(400)
+      expect(res.json().code).toBe('INVALID_INVITE_CODE')
+    }
+  })
+
+  it('no store link configured: page still shows the code; ?direct=1 is 404', async () => {
     getPublicConfig.mockResolvedValue({ ios: null, playStore: null, android: null })
-    const res = await app.inject({ method: 'GET', url: '/invitation/open/1' })
-    expect(res.statusCode).toBe(404)
+    const page = await app.inject({ method: 'GET', url: '/invitation/open/1' })
+    expect(page.statusCode).toBe(200)
+    expect(page.body).toContain('The download link is not available yet.')
+    const direct = await app.inject({ method: 'GET', url: '/invitation/open/1?direct=1' })
+    expect(direct.statusCode).toBe(404)
   })
 })
 
