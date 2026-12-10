@@ -70,6 +70,21 @@ describe('HTTP: GET /invitation/open/:code (public share link)', () => {
     expect(res.body).toContain('https://apps.apple.com/app/id123')
     expect(res.body).toContain('referrer=invite_code%3D34216589')
     expect(res.body.indexOf('data-go="ios"')).toBeLessThan(res.body.indexOf('data-go="play"'))
+    // Hero background from the same mount point (CSP img-src 'self'), og:image absolute.
+    expect(csp).toContain("img-src 'self'")
+    expect(res.body).toContain('url("/invitation/assets/invite-bg-v1.webp")')
+    expect(res.body).toMatch(
+      /<meta property="og:image" content="http:\/\/localhost(:\d+)?\/invitation\/assets\/invite-bg-v1\.webp">/,
+    )
+  })
+
+  it('serves the landing background as an immutable WebP', async () => {
+    const res = await app.inject({ method: 'GET', url: '/invitation/assets/invite-bg-v1.webp' })
+    expect(res.statusCode).toBe(200)
+    expect(res.headers['content-type']).toBe('image/webp')
+    expect(res.headers['cache-control']).toContain('immutable')
+    expect(res.rawPayload.subarray(0, 4).toString()).toBe('RIFF')
+    expect(res.rawPayload.subarray(8, 12).toString()).toBe('WEBP')
   })
 
   it('Android: Play button first, APK offered when one is uploaded', async () => {
