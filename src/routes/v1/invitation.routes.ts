@@ -8,6 +8,7 @@ import {
 import { hostInvitationService } from '../../services/host-invitation.service'
 import { appDownloadConfigService } from '../../services/appDownloadConfig.service'
 import { renderInviteLandingPage } from '../../utils/inviteLandingPage'
+import { INVITE_BG_FILE, INVITE_BG_WEBP } from '../../utils/inviteLandingBg'
 
 const preAuth = [authenticate]
 
@@ -28,6 +29,7 @@ function shareLinkBase(request: FastifyRequest): string | null {
  * GET /invitation/invitees      people I invited, with per-task progress
  * GET /invitation/code/:code    who a code belongs to (signup screen check)
  * GET /invitation/open/:code    PUBLIC share link: landing page (copies OFFOO-INVITE:<code>, opens the store)
+ * GET /invitation/assets/invite-bg-v1.webp   PUBLIC landing page background (immutable cache)
  */
 export default async function invitationRoutes(app: FastifyInstance) {
   app.get(
@@ -115,16 +117,41 @@ export default async function invitationRoutes(app: FastifyInstance) {
         return reply.header('Cache-Control', 'no-store').redirect(target, 302)
       }
 
+      // Same mount point as this route (/api/v1/invitation in prod, /invitation in tests).
+      const bgUrl = `${(request.url.split('?')[0] ?? '').replace(/\/open\/[^/]*\/?$/, '')}/assets/${INVITE_BG_FILE}`
+      const openBase = shareLinkBase(request)
+      const ogImageUrl = openBase
+        ? `${openBase.replace(/\/open\/[^/]*\/?$/, '')}/assets/${INVITE_BG_FILE}`
+        : null
       const page = renderInviteLandingPage(
         code,
         { ios, playStore: playWithReferrer, apk: android?.url ?? null },
         isIos ? 'ios' : isAndroid ? 'android' : 'other',
+        { bgUrl, ogImageUrl },
       )
       return reply
         .header('Cache-Control', 'no-store')
         .header('Content-Security-Policy', page.csp)
         .type('text/html; charset=utf-8')
         .send(page.html)
+    },
+  )
+
+  // Landing page background (hero art). The name is versioned, so it can be cached for good.
+  app.get(
+    `/assets/${INVITE_BG_FILE}`,
+    {
+      schema: {
+        tags: ['Invitation'],
+        description: 'Share-link landing page background image (WebP)',
+      },
+    },
+    async (_request, reply) => {
+      return reply
+        .header('Cache-Control', 'public, max-age=31536000, immutable')
+        .header('Cross-Origin-Resource-Policy', 'cross-origin')
+        .type('image/webp')
+        .send(INVITE_BG_WEBP)
     },
   )
 }

@@ -23,6 +23,13 @@ export type InviteLandingLinks = {
 
 export type InviteLandingPage = { html: string; csp: string }
 
+export type InviteLandingAssets = {
+  /** Background image, same origin (CSP img-src 'self'), e.g. /api/v1/invitation/assets/invite-bg-v1.webp */
+  bgUrl: string
+  /** Absolute URL of the same image for og:image (chat link previews); null when the host is unknown. */
+  ogImageUrl: string | null
+}
+
 function escapeHtml(s: string): string {
   return s.replace(/[&<>"']/g, (c) =>
     c === '&' ? '&amp;' : c === '<' ? '&lt;' : c === '>' ? '&gt;' : c === '"' ? '&quot;' : '&#39;',
@@ -38,6 +45,7 @@ export function renderInviteLandingPage(
   code: string,
   links: InviteLandingLinks,
   platform: 'ios' | 'android' | 'other',
+  assets: InviteLandingAssets,
 ): InviteLandingPage {
   const nonce = randomBytes(16).toString('base64')
   const codeHtml = escapeHtml(code)
@@ -74,42 +82,90 @@ export function renderInviteLandingPage(
 <title>You're invited to Offoo Live</title>
 <meta property="og:title" content="You're invited to Offoo Live">
 <meta property="og:description" content="Join with invite code ${codeHtml}">
+${assets.ogImageUrl ? `<meta property="og:image" content="${escapeHtml(assets.ogImageUrl)}">\n<meta name="twitter:card" content="summary_large_image">\n` : ''}<meta name="theme-color" content="#120a3d">
 <style nonce="${nonce}">
-  :root { color-scheme: light dark; }
+  :root { color-scheme: dark; --ink: #0d0730; --pink: #ff4fd8; --violet: #8b3dff; --cyan: #2fe3ff; }
   * { box-sizing: border-box; }
-  body { margin: 0; min-height: 100vh; display: flex; align-items: center; justify-content: center;
+  html { background: var(--ink); }
+  body { margin: 0; min-height: 100vh; min-height: 100svh; color: #fff;
     font-family: -apple-system, BlinkMacSystemFont, "Segoe UI", Roboto, sans-serif;
-    background: #f6f4fa; color: #1d1a24; padding: 24px; }
-  .card { width: 100%; max-width: 380px; background: #fff; border-radius: 20px; padding: 28px 22px;
-    box-shadow: 0 6px 24px rgba(40, 20, 80, .08); text-align: center; }
-  h1 { font-size: 22px; margin: 0 0 6px; }
-  p { margin: 0 0 18px; color: #5d5868; font-size: 15px; line-height: 1.45; }
-  .code { font-size: 30px; font-weight: 700; letter-spacing: 2px; padding: 14px; border-radius: 14px;
-    background: #f1ecfb; color: #4b2a9b; margin: 0 0 8px; user-select: all; -webkit-user-select: all; }
-  .copy { background: none; border: 0; color: #4b2a9b; font-size: 14px; padding: 6px; cursor: pointer; }
+    display: flex; flex-direction: column; justify-content: flex-end; align-items: center;
+    padding: 30vh 14px calc(18px + env(safe-area-inset-bottom)); }
+  /* Hero art: fixed layer (background-attachment: fixed is broken on iOS). */
+  .bg, .shade { position: fixed; inset: 0; z-index: -2; pointer-events: none; }
+  /* Phones: the art fills the top (the mascot's face sits above the card), then fades to ink. */
+  .bg { background: var(--ink) url("${escapeHtml(assets.bgUrl)}") 47% 0 / auto 60vh no-repeat;
+    animation: drift 18s ease-in-out infinite alternate; }
+  .shade { z-index: -1; background:
+    radial-gradient(90% 45% at 50% 62%, rgba(139,61,255,.35), rgba(139,61,255,0) 70%),
+    linear-gradient(180deg, rgba(13,7,48,0) 0%, rgba(13,7,48,0) 34%, rgba(13,7,48,.85) 58%, var(--ink) 66%); }
+  @keyframes drift { from { transform: scale(1.04); } to { transform: scale(1.1) translateY(-1.5%); } }
+  .card { position: relative; width: 100%; max-width: 400px; text-align: center; padding: 24px 20px 20px;
+    border-radius: 26px; background: rgba(24, 14, 74, .5);
+    -webkit-backdrop-filter: blur(16px) saturate(150%); backdrop-filter: blur(16px) saturate(150%);
+    border: 1px solid rgba(255,255,255,.16);
+    box-shadow: 0 20px 60px rgba(5,0,30,.55), 0 0 40px rgba(139,61,255,.25), inset 0 1px 0 rgba(255,255,255,.12); }
+  .pill { display: inline-block; font-size: 12px; font-weight: 800; letter-spacing: 1.6px; text-transform: uppercase;
+    padding: 6px 14px; border-radius: 999px; margin-bottom: 12px; color: #fff;
+    background: linear-gradient(90deg, var(--pink), var(--violet)); box-shadow: 0 0 18px rgba(255,79,216,.55); }
+  h1 { font-size: 30px; line-height: 1.12; margin: 0 0 8px; font-weight: 900; letter-spacing: -.5px;
+    background: linear-gradient(92deg, #fff 10%, #ffc6f4 45%, var(--cyan) 95%);
+    -webkit-background-clip: text; background-clip: text; color: transparent;
+    filter: drop-shadow(0 2px 12px rgba(139,61,255,.45)); }
+  p { margin: 0 0 16px; color: #d9d0ff; font-size: 15px; line-height: 1.45; }
+  .label { font-size: 12px; font-weight: 700; letter-spacing: 1.4px; text-transform: uppercase; color: #a9f4ff;
+    margin: 0 0 8px; }
+  /* Code chip with an animated neon gradient border. */
+  .chip { position: relative; padding: 2px; border-radius: 18px;
+    background: linear-gradient(90deg, var(--pink), var(--violet), var(--cyan), var(--pink)) 0 0 / 300% 100%;
+    animation: flow 6s linear infinite; box-shadow: 0 0 26px rgba(47,227,255,.35), 0 0 26px rgba(255,79,216,.3); }
+  .code { border-radius: 16px; background: rgba(12,6,44,.88); padding: 14px 12px;
+    font: 800 34px/1.1 ui-monospace, "SF Mono", Menlo, Consolas, monospace; letter-spacing: 4px; color: #fff;
+    text-shadow: 0 0 14px rgba(47,227,255,.7); user-select: all; -webkit-user-select: all; overflow-wrap: anywhere; }
+  @keyframes flow { to { background-position: 300% 0; } }
+  .copy { margin-top: 10px; font: inherit; font-size: 14px; font-weight: 700; color: #fff; cursor: pointer;
+    padding: 8px 18px; border-radius: 999px; border: 1px solid rgba(47,227,255,.55); background: rgba(47,227,255,.12); }
+  .copy:active { transform: scale(.97); }
   .btns { display: flex; flex-direction: column; gap: 10px; margin-top: 18px; }
-  .btn { font: inherit; font-size: 16px; font-weight: 600; padding: 14px; border-radius: 14px;
-    border: 1px solid #d9d2ea; background: #fff; color: #1d1a24; cursor: pointer; }
-  .btn.primary { background: #6a3fd1; border-color: #6a3fd1; color: #fff; }
-  .note { font-size: 13px; color: #7a7485; margin-top: 16px; }
-  .status { min-height: 20px; font-size: 14px; color: #1f7a45; margin-top: 10px; }
-  @media (prefers-color-scheme: dark) {
-    body { background: #121016; color: #eeeaf5; }
-    .card { background: #1c1922; box-shadow: none; }
-    p, .note { color: #aaa3b8; }
-    .code { background: #2a2140; color: #cdb8ff; }
-    .copy { color: #cdb8ff; }
-    .btn { background: #1c1922; color: #eeeaf5; border-color: #3a3347; }
-    .btn.primary { background: #7b52e0; border-color: #7b52e0; color: #fff; }
-    .status { color: #6fd39b; }
+  .btns p { margin: 0; }
+  .btn { position: relative; overflow: hidden; font: inherit; font-size: 16px; font-weight: 800; padding: 15px;
+    border-radius: 16px; cursor: pointer; color: #fff;
+    border: 1px solid rgba(255,255,255,.22); background: rgba(255,255,255,.08);
+    transition: transform .12s ease, box-shadow .2s ease; }
+  .btn:active { transform: scale(.98); }
+  .btn.primary { border: 0; font-size: 17px; padding: 17px;
+    background: linear-gradient(95deg, var(--pink) 0%, var(--violet) 55%, #3f6bff 100%);
+    box-shadow: 0 10px 30px rgba(255,79,216,.45), 0 0 0 1px rgba(255,255,255,.18) inset;
+    animation: pulse 2.4s ease-in-out infinite; }
+  .btn.primary::after { content: ""; position: absolute; top: 0; bottom: 0; width: 40%; left: -60%;
+    background: linear-gradient(100deg, transparent, rgba(255,255,255,.45), transparent);
+    animation: shine 3.2s ease-in-out infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 10px 40px rgba(255,79,216,.7), 0 0 26px rgba(47,227,255,.45), 0 0 0 1px rgba(255,255,255,.18) inset; } }
+  @keyframes shine { 0%, 55% { left: -60%; } 100% { left: 130%; } }
+  .status { min-height: 20px; font-size: 14px; font-weight: 700; color: #7dffc8; margin-top: 10px; }
+  .note { font-size: 13px; color: #b8addf; margin: 6px 0 0; }
+  .note strong { color: #fff; }
+  @media (min-width: 820px) and (min-aspect-ratio: 1/1) {
+    body { justify-content: center; align-items: flex-start; padding: 40px 6vw; }
+    .bg { background-position: 70% 40%; background-size: cover; }
+    .shade { background: linear-gradient(90deg, rgba(13,7,48,.88) 0%, rgba(13,7,48,.55) 38%, rgba(13,7,48,0) 65%); }
+    .card { max-width: 420px; }
+    h1 { font-size: 36px; }
+  }
+  @media (prefers-reduced-motion: reduce) {
+    .bg, .chip, .btn.primary, .btn.primary::after { animation: none; }
   }
 </style>
 </head>
 <body>
+  <div class="bg" aria-hidden="true"></div>
+  <div class="shade" aria-hidden="true"></div>
   <main class="card">
-    <h1>You're invited to Offoo Live</h1>
-    <p>Your invite code</p>
-    <div class="code" id="code">${codeHtml}</div>
+    <span class="pill">You're invited</span>
+    <h1>Join me on Offoo Live</h1>
+    <p>Download the app and sign up with my invite code.</p>
+    <div class="label">Invite code</div>
+    <div class="chip"><div class="code" id="code">${codeHtml}</div></div>
     <button type="button" class="copy" id="copy">Copy code</button>
     <div class="btns">
       ${buttons || '<p>The download link is not available yet.</p>'}
