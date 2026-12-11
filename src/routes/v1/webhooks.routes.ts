@@ -177,6 +177,10 @@ export async function webhooksRoutes(app: FastifyInstance) {
           'INVALID_REQUEST',
         )
       }
+      // Switched off (LIVE_OPEN_ALERTS_ENABLED): accept and drop, so Live-server logs no error.
+      if (!env.LIVE_OPEN_ALERTS_ENABLED) {
+        return reply.code(202).send({ ok: true, skipped: 'DISABLED' })
+      }
       const { enqueueLiveOpenAlert } = await import('../../queues/live-session.queue')
       await enqueueLiveOpenAlert(parsed.data.hostUserId, parsed.data.streamId)
       return reply.code(202).send({ ok: true })

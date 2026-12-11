@@ -586,6 +586,15 @@ const envSchema = z
     GAME_PROVIDER_BAISHUN_GSP: z.coerce.number().int().positive().default(101),
 
     /** Shared secret for LiveKit backend → ol-node-rest live session webhooks (must match LiveKit server). */
+    /**
+     * Global switch for "Live room opening alerts" ("X is live now" push to followers, from
+     * Live-server's POST /webhooks/live/stream-started). Off by default: unset = no alert is
+     * queued or sent. Staging sets it to true. Per-user `user_settings.live_open_alert` still applies.
+     */
+    LIVE_OPEN_ALERTS_ENABLED: z
+      .string()
+      .default('false')
+      .transform((s) => s === 'true' || s === '1'),
     LIVE_WEBHOOK_SECRET: z.string().min(32),
     /** SEC-01 rotation: also accepted until Live-server sends the new value; remove after. */
     LIVE_WEBHOOK_SECRET_PREVIOUS: z.string().min(32).optional(),

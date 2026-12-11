@@ -43,6 +43,7 @@ vi.mock('../../src/queues/live-session.queue', () => ({
 }))
 
 import { webhooksRoutes } from '../../src/routes/v1/webhooks.routes'
+import { env } from '../../src/config/env'
 
 describe('HTTP contract: webhook routes', () => {
   let app: Awaited<ReturnType<typeof createHttpTestApp>>
@@ -178,16 +179,41 @@ describe('HTTP contract: webhook routes', () => {
     expect(enqueueLiveOpenAlert).not.toHaveBeenCalled()
   })
 
-  it('POST /webhooks/live/stream-started queues the live-open alert → 202', async () => {
+  it('POST /webhooks/live/stream-started queues the live-open alert → 202 (switch on)', async () => {
     enqueueLiveOpenAlert.mockReset().mockResolvedValue(undefined)
-    const res = await app.inject({
-      method: 'POST',
-      url: '/api/v1/webhooks/live/stream-started',
-      headers: { 'x-live-webhook-secret': process.env.LIVE_WEBHOOK_SECRET! },
-      payload: { hostUserId: HOST, streamId: 's1' },
-    })
-    expect(res.statusCode).toBe(202)
-    expect(enqueueLiveOpenAlert).toHaveBeenCalledWith(HOST, 's1')
+    const before = env.LIVE_OPEN_ALERTS_ENABLED
+    env.LIVE_OPEN_ALERTS_ENABLED = true
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/webhooks/live/stream-started',
+        headers: { 'x-live-webhook-secret': process.env.LIVE_WEBHOOK_SECRET! },
+        payload: { hostUserId: HOST, streamId: 's1' },
+      })
+      expect(res.statusCode).toBe(202)
+      expect(enqueueLiveOpenAlert).toHaveBeenCalledWith(HOST, 's1')
+    } finally {
+      env.LIVE_OPEN_ALERTS_ENABLED = before
+    }
+  })
+
+  it('POST /webhooks/live/stream-started with the switch off (default) → 202, nothing queued', async () => {
+    enqueueLiveOpenAlert.mockReset().mockResolvedValue(undefined)
+    const before = env.LIVE_OPEN_ALERTS_ENABLED
+    env.LIVE_OPEN_ALERTS_ENABLED = false
+    try {
+      const res = await app.inject({
+        method: 'POST',
+        url: '/api/v1/webhooks/live/stream-started',
+        headers: { 'x-live-webhook-secret': process.env.LIVE_WEBHOOK_SECRET! },
+        payload: { hostUserId: HOST, streamId: 's1' },
+      })
+      expect(res.statusCode).toBe(202)
+      expect(res.json()).toEqual({ ok: true, skipped: 'DISABLED' })
+      expect(enqueueLiveOpenAlert).not.toHaveBeenCalled()
+    } finally {
+      env.LIVE_OPEN_ALERTS_ENABLED = before
+    }
   })
 
   it('POST /webhooks/live/stream-started rejects a non-uuid host → 400', async () => {
