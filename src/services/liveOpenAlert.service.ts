@@ -1,4 +1,5 @@
 import { prismaRead } from '../config/database'
+import { env } from '../config/env'
 import { RedisKeys, redisClient } from '../config/redis'
 import { pushNotificationService, type PushRecipient } from './pushNotification.service'
 import { buildUserDisplayName, resolveDisplayPublicId } from '../utils/user-display'
@@ -17,7 +18,7 @@ const EXCLUDED_STATUSES = ['suspended', 'banned', 'deactivating', 'deleted']
 
 export type LiveOpenAlertResult =
   | { sent: number; failed: number; recipients: number }
-  | { skipped: 'NOT_LIVE' | 'COOLDOWN' | 'HOST_NOT_FOUND' | 'NO_RECIPIENTS' }
+  | { skipped: 'DISABLED' | 'NOT_LIVE' | 'COOLDOWN' | 'HOST_NOT_FOUND' | 'NO_RECIPIENTS' }
 
 /**
  * Who gets "X is live now": followers of the host ∪ users who turned on the per-creator
@@ -64,6 +65,8 @@ export const liveOpenAlertService = {
   },
 
   async runOnce(hostUserId: string, streamId: string): Promise<LiveOpenAlertResult> {
+    // Global switch (also checked by the webhook): a job queued before it was turned off sends nothing.
+    if (!env.LIVE_OPEN_ALERTS_ENABLED) return { skipped: 'DISABLED' }
     // Still live on this stream? (Live-server's marker; a failed go-live has deleted it by now.)
     const activeStreamId = await redisClient.get(RedisKeys.userActiveStream(hostUserId))
     if (activeStreamId !== streamId) return { skipped: 'NOT_LIVE' }

@@ -45,6 +45,21 @@ vi.mock('../../src/services/pushNotification.service', () => ({
   },
 }))
 
+// Global switch (LIVE_OPEN_ALERTS_ENABLED): on for these tests unless a test turns it off.
+const alerts = { enabled: true }
+vi.mock('../../src/config/env', async (importOriginal) => {
+  const real = await importOriginal<typeof import('../../src/config/env')>()
+  return {
+    ...real,
+    env: {
+      ...real.env,
+      get LIVE_OPEN_ALERTS_ENABLED() {
+        return alerts.enabled
+      },
+    },
+  }
+})
+
 const { liveOpenAlertService } = await import('../../src/services/liveOpenAlert.service')
 
 const HOST = '11111111-1111-1111-1111-111111111111'
@@ -128,6 +143,18 @@ describe('liveOpenAlertService.run', () => {
     queryRaw.mockResolvedValue(recipients(1001))
     await liveOpenAlertService.run(HOST, STREAM)
     expect(sendMulticast.mock.calls.map((c) => (c[0] as unknown[]).length)).toEqual([500, 500, 1])
+  })
+
+  it('switched off globally: sends nothing and touches no cooldown', async () => {
+    alerts.enabled = false
+    try {
+      expect(await liveOpenAlertService.run(HOST, STREAM)).toEqual({ skipped: 'DISABLED' })
+      expect(redisGet).not.toHaveBeenCalled()
+      expect(redisSet).not.toHaveBeenCalled()
+      expect(sendMulticast).not.toHaveBeenCalled()
+    } finally {
+      alerts.enabled = true
+    }
   })
 
   it('returns NO_RECIPIENTS without sending', async () => {
