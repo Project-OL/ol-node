@@ -32,10 +32,12 @@ vi.mock('../../src/services/platformMessaging.service', () => ({
 }))
 
 const userUpdate = vi.fn()
+const userFindById = vi.fn()
 const deleteAccountPermanently = vi.fn()
 vi.mock('../../src/repositories/user.repository', () => ({
   userRepository: {
     update: (...args: unknown[]) => userUpdate(...args),
+    findById: (...args: unknown[]) => userFindById(...args),
     deleteAccountPermanently: (...args: unknown[]) => deleteAccountPermanently(...args),
   },
 }))
@@ -126,7 +128,7 @@ describe('accountDeletionService.scheduleDeletion', () => {
     findByUserId.mockResolvedValue(null)
     upsertSchedule.mockResolvedValue(undefined)
 
-    const result = await accountDeletionService.scheduleDeletion(userId, 'MyP@ssw0rd!', 'Privacy')
+    const result = await accountDeletionService.scheduleDeletion(userId, { securityPassword: 'MyP@ssw0rd!' }, 'Privacy')
 
     expect(verifyCurrentPassword).toHaveBeenCalledWith(userId, 'MyP@ssw0rd!')
     expect(findByUserId).toHaveBeenCalledWith(userId)
@@ -159,17 +161,76 @@ describe('accountDeletionService.scheduleDeletion', () => {
     verifyCurrentPassword.mockRejectedValue(new AppError(403, 'Incorrect security password', 'SECURITY_PASSWORD_INCORRECT'))
 
     await expect(
-      accountDeletionService.scheduleDeletion(userId, 'Wrong'),
+      accountDeletionService.scheduleDeletion(userId, { securityPassword: 'Wrong' }),
     ).rejects.toMatchObject({ code: 'SECURITY_PASSWORD_INCORRECT', statusCode: 403 })
 
     expect(upsertSchedule).not.toHaveBeenCalled()
+  })
+
+  describe('confirmation by typing the public ID', () => {
+    const own = { publicId: 34216697n, defaultPublicId: 34216697n, currentVipPublicId: null }
+
+    it('schedules when the typed ID is the current public ID (no PIN needed)', async () => {
+      userFindById.mockResolvedValue(own)
+      findByUserId.mockResolvedValue(null)
+
+      const result = await accountDeletionService.scheduleDeletion(userId, { publicId: '34216697' })
+
+      expect(result.success).toBe(true)
+      expect(verifyCurrentPassword).not.toHaveBeenCalled()
+      expect(upsertSchedule).toHaveBeenCalled()
+    })
+
+    it('accepts the VIP number and the default ID too', async () => {
+      userFindById.mockResolvedValue({ publicId: 888n, defaultPublicId: 34216697n, currentVipPublicId: 888n })
+      findByUserId.mockResolvedValue(null)
+
+      await expect(accountDeletionService.scheduleDeletion(userId, { publicId: '888' })).resolves.toMatchObject({ success: true })
+      await expect(accountDeletionService.scheduleDeletion(userId, { publicId: '34216697' })).resolves.toMatchObject({ success: true })
+    })
+
+    it('ignores leading zeros', async () => {
+      userFindById.mockResolvedValue(own)
+      findByUserId.mockResolvedValue(null)
+
+      await expect(accountDeletionService.scheduleDeletion(userId, { publicId: '0034216697' })).resolves.toMatchObject({ success: true })
+    })
+
+    it('throws PUBLIC_ID_MISMATCH for someone else\'s ID and schedules nothing', async () => {
+      userFindById.mockResolvedValue(own)
+
+      await expect(
+        accountDeletionService.scheduleDeletion(userId, { publicId: '34216698' }),
+      ).rejects.toMatchObject({ code: 'PUBLIC_ID_MISMATCH', statusCode: 400 })
+
+      expect(upsertSchedule).not.toHaveBeenCalled()
+      expect(revokeAllSessions).not.toHaveBeenCalled()
+    })
+
+    it('with both ID and PIN, both must be right', async () => {
+      userFindById.mockResolvedValue(own)
+      verifyCurrentPassword.mockRejectedValue(new AppError(403, 'Incorrect security password', 'SECURITY_PASSWORD_INCORRECT'))
+
+      await expect(
+        accountDeletionService.scheduleDeletion(userId, { publicId: '34216697', securityPassword: 'Wrong' }),
+      ).rejects.toMatchObject({ code: 'SECURITY_PASSWORD_INCORRECT' })
+      expect(upsertSchedule).not.toHaveBeenCalled()
+    })
+
+    it('refuses when neither ID nor PIN is given', async () => {
+      await expect(accountDeletionService.scheduleDeletion(userId, {})).rejects.toMatchObject({
+        code: 'INVALID_REQUEST',
+        statusCode: 400,
+      })
+      expect(upsertSchedule).not.toHaveBeenCalled()
+    })
   })
 
   it('throws DELETION_ALREADY_SCHEDULED when already scheduled', async () => {
     findByUserId.mockResolvedValue({ isCancelled: false })
 
     await expect(
-      accountDeletionService.scheduleDeletion(userId, 'MyP@ssw0rd!'),
+      accountDeletionService.scheduleDeletion(userId, { securityPassword: 'MyP@ssw0rd!' }),
     ).rejects.toMatchObject({ code: 'DELETION_ALREADY_SCHEDULED', statusCode: 409 })
 
     expect(upsertSchedule).not.toHaveBeenCalled()

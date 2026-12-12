@@ -595,9 +595,59 @@ export function createAccountDeletionRateLimit(config: {
   }
 }
 
+const SCHEDULE_DELETION_ENDPOINT = 'account.schedule-deletion'
+const SCHEDULE_DELETION_FAILED_ENDPOINT = 'account.schedule-deletion.failed'
+const SCHEDULE_DELETION_FAILED_MAX = 10
+const DAY_SEC = 86400
+
+/**
+ * Schedule-deletion attempts: the 1/day limit counts SUCCESSFUL schedules only. A failed attempt
+ * (wrong ID / PIN, validation, already scheduled) gives its slot back and counts toward a separate
+ * cap of 10 failures/day, so a typo does not lock the user out until tomorrow.
+ */
+export const scheduleDeletionAttempts = {
+  /** preHandler, runs before the 1/day limiter: refuses once the day's failures are used up. */
+  async guardFailures(
+    request: FastifyRequest & { userId?: string },
+    _reply: FastifyReply,
+  ): Promise<void> {
+    const userId = request.userId
+    if (!userId) throw new AppError(401, 'Unauthorized', 'UNAUTHORIZED')
+    const raw = await redisClient.get(
+      RedisKeys.accountDeletionRateLimit(SCHEDULE_DELETION_FAILED_ENDPOINT, userId),
+    )
+    if (Number(raw ?? 0) >= SCHEDULE_DELETION_FAILED_MAX) {
+      throw new AppError(
+        429,
+        `Too many attempts. Try again in ${DAY_SEC} seconds.`,
+        'RATE_LIMITED',
+        { retryAfter: DAY_SEC },
+      )
+    }
+  },
+
+  /** After a failed attempt: refund the 1/day slot and count the failure. Never throws. */
+  async recordFailure(userId: string): Promise<void> {
+    try {
+      await redisClient
+        .pipeline()
+        .decr(RedisKeys.accountDeletionRateLimit(SCHEDULE_DELETION_ENDPOINT, userId))
+        .incr(RedisKeys.accountDeletionRateLimit(SCHEDULE_DELETION_FAILED_ENDPOINT, userId))
+        .expire(
+          RedisKeys.accountDeletionRateLimit(SCHEDULE_DELETION_FAILED_ENDPOINT, userId),
+          DAY_SEC,
+          'NX',
+        )
+        .exec()
+    } catch {
+      // Best effort: the original error is what the client must see.
+    }
+  },
+}
+
 export const accountDeletionRateLimits = {
   scheduleDeletion: createAccountDeletionRateLimit({
-    endpoint: 'account.schedule-deletion',
+    endpoint: SCHEDULE_DELETION_ENDPOINT,
     max: 1,
     windowMs: 86400000, // 1/day
   }),

@@ -22,6 +22,23 @@ import { rootLogger } from '../utils/rootLogger'
 const DELETION_STATUS_CACHE_TTL = 3600
 const DAY_MS = 24 * 60 * 60 * 1000
 const REMINDER_LEAD_MS = 30 * 60 * 1000
+
+/**
+ * Deletion confirmation by typing one's own ID. Any ID the user may see as theirs counts: the
+ * current public ID, the default (pre-VIP) ID, or the VIP number. This is a "you really mean it"
+ * check, not authentication (the request already carries the user's JWT).
+ */
+async function assertOwnPublicId(userId: string, typed: string): Promise<void> {
+  const user = await userRepository.findById(userId)
+  if (!user) throw new AppError(404, 'User not found', 'USER_NOT_FOUND')
+  const own = [user.publicId, user.defaultPublicId, user.currentVipPublicId]
+    .filter((v): v is bigint => v !== null && v !== undefined)
+    .map((v) => v.toString())
+  const normalized = typed.replace(/^0+(?=\d)/, '')
+  if (!own.includes(normalized)) {
+    throw new AppError(400, 'The ID does not match your account', 'PUBLIC_ID_MISMATCH')
+  }
+}
 const log = rootLogger.child({ module: 'account-deletion' })
 
 const LOGIN_CANCEL_SYSTEM_MESSAGE =
@@ -30,7 +47,7 @@ const LOGIN_CANCEL_SYSTEM_MESSAGE =
 export const accountDeletionService = {
   async scheduleDeletion(
     userId: string,
-    securityPassword: string,
+    confirmation: { publicId?: string; securityPassword?: string },
     reason?: string,
     ipAddress?: string,
   ): Promise<{
@@ -43,7 +60,15 @@ export const accountDeletionService = {
     daysGracePeriod: number
     status: string
   }> {
-    await securityPasswordService.verifyCurrentPassword(userId, securityPassword)
+    if (confirmation.publicId === undefined && confirmation.securityPassword === undefined) {
+      throw new AppError(400, 'Enter your ID to confirm', 'INVALID_REQUEST')
+    }
+    if (confirmation.publicId !== undefined) {
+      await assertOwnPublicId(userId, confirmation.publicId)
+    }
+    if (confirmation.securityPassword !== undefined) {
+      await securityPasswordService.verifyCurrentPassword(userId, confirmation.securityPassword)
+    }
 
     const existing = await accountDeletionRepository.findByUserId(userId)
     if (existing && existing.isDeleted) {
