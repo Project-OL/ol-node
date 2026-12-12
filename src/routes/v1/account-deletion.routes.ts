@@ -1,7 +1,10 @@
 import { FastifyInstance, FastifyRequest, FastifyReply } from 'fastify'
 import { clientIp } from '../../utils/client-ip'
 import { authenticate } from '../../middlewares/auth.middleware'
-import { accountDeletionRateLimits } from '../../middlewares/rateLimitAuth'
+import {
+  accountDeletionRateLimits,
+  scheduleDeletionAttempts,
+} from '../../middlewares/rateLimitAuth'
 import { scheduleDeletionSchema, cancelDeletionSchema } from '../../models/account-deletion.schemas'
 import { accountDeletionService } from '../../services/account-deletion.service'
 import { AppError } from '../../middlewares/errorHandler'
@@ -12,26 +15,35 @@ export default async function accountDeletionRoutes(app: FastifyInstance) {
   app.post(
     '/schedule-deletion',
     {
-      preHandler: [preAuth, accountDeletionRateLimits.scheduleDeletion].flat(),
+      preHandler: [
+        preAuth,
+        scheduleDeletionAttempts.guardFailures,
+        accountDeletionRateLimits.scheduleDeletion,
+      ].flat(),
     },
     async (request: FastifyRequest, reply: FastifyReply) => {
       const userId = request.userId!
-      const body = scheduleDeletionSchema.safeParse(request.body)
-      if (!body.success) {
-        throw new AppError(
-          400,
-          body.error.issues[0]?.message ?? 'Validation failed',
-          'INVALID_REQUEST',
-          { fieldErrors: body.error.flatten().fieldErrors },
+      try {
+        const body = scheduleDeletionSchema.safeParse(request.body)
+        if (!body.success) {
+          throw new AppError(
+            400,
+            body.error.issues[0]?.message ?? 'Validation failed',
+            'INVALID_REQUEST',
+            { fieldErrors: body.error.flatten().fieldErrors },
+          )
+        }
+        const result = await accountDeletionService.scheduleDeletion(
+          userId,
+          { publicId: body.data.publicId, securityPassword: body.data.securityPassword },
+          body.data.reason,
+          clientIp(request) ?? request.ip,
         )
+        return reply.status(201).send({ data: result })
+      } catch (err) {
+        await scheduleDeletionAttempts.recordFailure(userId)
+        throw err
       }
-      const result = await accountDeletionService.scheduleDeletion(
-        userId,
-        body.data.securityPassword,
-        body.data.reason,
-        clientIp(request) ?? request.ip,
-      )
-      return reply.status(201).send({ data: result })
     },
   )
 
