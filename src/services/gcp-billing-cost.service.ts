@@ -6,7 +6,19 @@ import { utcMonthRange } from '../utils/utc-month-range'
 
 const log = rootLogger.child({ module: 'gcp-billing-cost' })
 
-export type CostByServiceRow = { service: string; amount: number; unit: string }
+/**
+ * `amount` = NET cost (list cost + credits: free-trial/promo credits, sustained/committed
+ * use discounts), which is what the invoice and the Console "Cost" column show. `gross`
+ * and `credits` (negative) are additive fields for transparency. Currency is the billing
+ * account's (INR for offoo-prod), not USD.
+ */
+export type CostByServiceRow = {
+  service: string
+  amount: number
+  unit: string
+  gross: number
+  credits: number
+}
 
 function errorMessage(err: unknown): string {
   return err instanceof Error ? err.message : String(err)
@@ -39,35 +51,64 @@ async function resolveBillingTableRef(): Promise<string> {
 }
 
 async function fetchCostByService(
-  from: Date,
-  to: Date,
-): Promise<{ total: number; currency: string; byService: CostByServiceRow[] }> {
+  year: number,
+  month: number,
+): Promise<{
+  total: number
+  grossTotal: number
+  creditsTotal: number
+  taxTotal: number
+  currency: string
+  invoiceMonth: string
+  byService: CostByServiceRow[]
+}> {
   const bigquery = getBigQueryClient()
   const tableRef = await resolveBillingTableRef()
+  // Filter by invoice.month, not a UTC usage window: Google bills by invoice month
+  // (Pacific-time days, plus late-arriving adjustments), so this matches the invoice and
+  // Console reports. Credits are negative amounts on each line item.
+  const invoiceMonth = `${year}${String(month).padStart(2, '0')}`
   const query = `
     SELECT
-      service.description AS service,
-      SUM(cost) AS amount,
-      currency
+      -- Tax lines (GST) come through as service "Invoice"; label them for what they are.
+      IF(cost_type = 'tax', 'Tax (GST)', service.description) AS service,
+      currency,
+      SUM(cost) AS gross,
+      SUM(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) c), 0)) AS credits
     FROM ${tableRef}
-    WHERE usage_start_time >= @from AND usage_start_time < @to
+    WHERE invoice.month = @invoiceMonth
     GROUP BY service, currency
-    HAVING SUM(cost) > 0
-    ORDER BY amount DESC
   `
-  const [rows] = await bigquery.query({
-    query,
-    params: { from: from.toISOString(), to: to.toISOString() },
-  })
-  const byService: CostByServiceRow[] = rows.map(
-    (r: { service: string; amount: number; currency: string }) => ({
-      service: r.service ?? 'Unknown',
-      amount: Number(r.amount ?? 0),
-      unit: r.currency ?? 'USD',
-    }),
+  const [rows] = await bigquery.query({ query, params: { invoiceMonth } })
+  const round2 = (n: number) => Math.round(n * 100) / 100
+  const byService: CostByServiceRow[] = rows
+    .map((r: { service: string; gross: number; credits: number; currency: string }) => {
+      const gross = Number(r.gross ?? 0)
+      const credits = Number(r.credits ?? 0)
+      return {
+        service: r.service ?? 'Unknown',
+        amount: round2(gross + credits),
+        unit: r.currency ?? 'USD',
+        gross: round2(gross),
+        credits: round2(credits),
+      }
+    })
+    .filter((r: CostByServiceRow) => Math.abs(r.gross) >= 0.01 || Math.abs(r.amount) >= 0.01)
+    .sort((a: CostByServiceRow, b: CostByServiceRow) => b.amount - a.amount || b.gross - a.gross)
+  const sum = (k: 'amount' | 'gross' | 'credits') =>
+    round2(byService.reduce((acc, s) => acc + s[k], 0))
+  const taxTotal = round2(
+    byService.filter((r) => r.service === 'Tax (GST)').reduce((acc, r) => acc + r.amount, 0),
   )
-  const total = byService.reduce((sum, s) => sum + s.amount, 0)
-  return { total, currency: byService[0]?.unit ?? 'USD', byService }
+  return {
+    total: sum('amount'),
+    taxTotal,
+    grossTotal: sum('gross'),
+    creditsTotal: sum('credits'),
+    currency: byService[0]?.unit ?? 'USD',
+    invoiceMonth,
+    byService,
+  }
 }
 
 async function buildCostByService(year: number, month: number, from: Date, to: Date) {
@@ -83,7 +124,7 @@ async function buildCostByService(year: number, month: number, from: Date, to: D
     }
   }
   try {
-    const cost = await fetchCostByService(from, to)
+    const cost = await fetchCostByService(year, month)
     return {
       fetchedAt: new Date().toISOString(),
       year,

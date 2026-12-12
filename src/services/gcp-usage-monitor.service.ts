@@ -1,3 +1,4 @@
+import * as fs from 'fs'
 import * as os from 'os'
 import { execSync } from 'child_process'
 import { monitorEventLoopDelay } from 'perf_hooks'
@@ -42,16 +43,65 @@ function nsToMs(ns: number): number {
  * Since this collector runs inside the very process being measured, reading `os`/
  * `perf_hooks` directly is both simpler and more accurate than adding an agent.
  */
+/** CPU time totals across all cores; busy = everything except idle. */
+function cpuTimes(): { busy: number; total: number } {
+  let busy = 0
+  let total = 0
+  for (const c of os.cpus()) {
+    const t = c.times
+    const sum = t.user + t.nice + t.sys + t.idle + t.irq
+    total += sum
+    busy += sum - t.idle
+  }
+  return { busy, total }
+}
+
+/**
+ * Seeded at module load so the first hourly read already covers a real interval.
+ * Each read returns utilization since the previous read (true CPU %), not load average:
+ * loadavg counts runnable + I/O-blocked tasks and is not a utilization figure.
+ */
+let lastCpuTimes = cpuTimes()
+
+export function readCpuUtilizationPct(): number | null {
+  const now = cpuTimes()
+  const dBusy = now.busy - lastCpuTimes.busy
+  const dTotal = now.total - lastCpuTimes.total
+  lastCpuTimes = now
+  if (dTotal <= 0) return null
+  return Math.min(100, Math.max(0, (dBusy / dTotal) * 100))
+}
+
+/**
+ * Used memory % as the kernel sees pressure: (MemTotal - MemAvailable) / MemTotal.
+ * `os.freemem()` is MemFree, which excludes reclaimable page cache, so on a long-running
+ * Linux VM it reads near-100% "used" even when plenty is available.
+ */
+export function parseMemUsedPctFromMeminfo(meminfo: string): number | null {
+  const kb = (key: string) => {
+    const m = meminfo.match(new RegExp(`^${key}:\\s+(\\d+)\\s+kB`, 'm'))
+    return m ? Number(m[1]) : null
+  }
+  const total = kb('MemTotal')
+  const available = kb('MemAvailable')
+  if (!total || available === null) return null
+  return ((total - available) / total) * 100
+}
+
+function readMemUsedPct(): number {
+  try {
+    const pct = parseMemUsedPctFromMeminfo(fs.readFileSync('/proc/meminfo', 'utf8'))
+    if (pct !== null) return pct
+  } catch {
+    /* non-Linux (local dev) — fall through */
+  }
+  return ((os.totalmem() - os.freemem()) / os.totalmem()) * 100
+}
+
 export function collectVmMetrics(): MetricResult | FetchError {
   try {
-    const totalMem = os.totalmem()
-    const freeMem = os.freemem()
-    const memUsedPct = ((totalMem - freeMem) / totalMem) * 100
-    const cpuCount = os.cpus().length || 1
-    const load1 = os.loadavg()[0]
-    // Normalized against core count so this reads like a 0-100% utilization figure,
-    // consistent with the Cloud SQL/Redis collectors below.
-    const cpuPct = Math.min(100, (load1 / cpuCount) * 100)
+    const memUsedPct = readMemUsedPct()
+    const cpuPct = readCpuUtilizationPct()
 
     let diskUsedPct: number | null = null
     try {
@@ -71,7 +121,7 @@ export function collectVmMetrics(): MetricResult | FetchError {
     monitor.reset()
 
     return {
-      cpuPct: Math.round(cpuPct * 100) / 100,
+      cpuPct: cpuPct !== null ? Math.round(cpuPct * 100) / 100 : null,
       memPct: Math.round(memUsedPct * 100) / 100,
       diskPct: diskUsedPct,
       eventLoopLagMs: Number.isFinite(eventLoopLagMs) ? eventLoopLagMs : null,
@@ -83,7 +133,10 @@ export function collectVmMetrics(): MetricResult | FetchError {
   }
 }
 
-async function queryLatestMean(filter: string): Promise<number | null> {
+async function queryLatestMean(
+  filter: string,
+  reduce: 'max' | 'sum' = 'max',
+): Promise<number | null> {
   const client = await getMetricServiceClient()
   const nowSeconds = Math.floor(Date.now() / 1000)
   const [timeSeries] = await client.listTimeSeries({
@@ -103,14 +156,15 @@ async function queryLatestMean(filter: string): Promise<number | null> {
     if (typeof v === 'object') return typeof v.toNumber === 'function' ? v.toNumber() : Number(v)
     return Number(v)
   }
+  // One value per series: its newest point (points come newest-first).
   const values = timeSeries
-    .flatMap((ts) => ts.points ?? [])
-    .map((p) => toNumber(p.value?.doubleValue ?? p.value?.int64Value))
+    .map((ts) => (ts.points ?? [])[0])
+    .map((p) => toNumber(p?.value?.doubleValue ?? p?.value?.int64Value))
     .filter((v): v is number => v !== null && Number.isFinite(v))
   if (values.length === 0) return null
-  // Multiple series (e.g. Redis primary+replica nodes) — take the max as the more
-  // conservative signal for flagging.
-  return Math.max(...values)
+  // 'max': several series of the same quantity (e.g. Redis primary+replica) — take the
+  // worst. 'sum': the series are parts of a whole (e.g. Cloud SQL backends per database).
+  return reduce === 'sum' ? values.reduce((a, b) => a + b, 0) : Math.max(...values)
 }
 
 /** Cloud SQL: CPU/memory/disk utilization (0-1, converted to %) + current connection count. */
@@ -133,6 +187,7 @@ export async function collectCloudSqlMetrics(
       ),
       queryLatestMean(
         `metric.type="cloudsql.googleapis.com/database/postgresql/num_backends" AND resource.labels.database_id="${databaseId}"`,
+        'sum', // one series per database; the instance total is the sum
       ),
     ])
     return {
