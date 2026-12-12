@@ -13,8 +13,7 @@ vi.mock('../../src/repositories/otpDeliveryAudit.repository', () => ({
     list: (...args: unknown[]) => list(...args),
     summarize: (...args: unknown[]) => summarize(...args),
     costsByMeansInRange: (...args: unknown[]) => costsByMeansInRange(...args),
-    costsByCountryAndMeansInRange: (...args: unknown[]) =>
-      costsByCountryAndMeansInRange(...args),
+    costsByCountryAndMeansInRange: (...args: unknown[]) => costsByCountryAndMeansInRange(...args),
   },
 }))
 
@@ -47,6 +46,7 @@ vi.mock('../../src/config/env', () => ({
     OTP_COST_EMAIL_MINOR: 2,
     OTP_COST_WHATSAPP_MINOR: 25,
     OTP_COST_SMS_MINOR: 15,
+    OTP_SMS_CREDIT_PRICE_MINOR: 20,
   },
 }))
 
@@ -58,7 +58,7 @@ vi.mock('../../src/utils/rootLogger', () => ({
   },
 }))
 
-const { meansFromProvider, otpDeliveryAuditService, resolveOtpCharge } =
+const { meansFromProvider, otpDeliveryAuditService, resolveOtpCharge, publicRateMinor } =
   await import('../../src/services/otp-delivery-audit.service')
 const { utcMonthRange } = await import('../../src/utils/utc-month-range')
 
@@ -78,9 +78,9 @@ describe('otpDeliveryAuditService', () => {
     expect(meansFromProvider('msg91_sms')).toBe('sms')
   })
 
-  it('resolves the flat env charge when no country override exists', async () => {
+  it('resolves the flat env charge when no country is known', async () => {
     expect(await resolveOtpCharge('email', 'IN')).toEqual({ chargeMinor: 2, currency: 'INR' })
-    expect(await resolveOtpCharge('whatsapp', 'IN')).toEqual({ chargeMinor: 25, currency: 'INR' })
+    expect(await resolveOtpCharge('whatsapp', null)).toEqual({ chargeMinor: 25, currency: 'INR' })
     expect(await resolveOtpCharge('sms', null)).toEqual({ chargeMinor: 15, currency: 'INR' })
     expect(await resolveOtpCharge('none')).toEqual({ chargeMinor: 0, currency: 'INR' })
   })
@@ -88,11 +88,48 @@ describe('otpDeliveryAuditService', () => {
   it('a per-country override wins for WhatsApp/SMS, email stays flat', async () => {
     costRatesFindAll.mockResolvedValue([IN_WHATSAPP_OVERRIDE])
     expect(await resolveOtpCharge('whatsapp', ' in ')).toEqual({ chargeMinor: 40, currency: 'INR' })
-    // no SMS override for IN -> flat default
-    expect(await resolveOtpCharge('sms', 'IN')).toEqual({ chargeMinor: 15, currency: 'INR' })
-    // other country -> flat default
-    expect(await resolveOtpCharge('whatsapp', 'AE')).toEqual({ chargeMinor: 25, currency: 'INR' })
+    // no SMS override for IN -> public card (1 credit x 20)
+    expect(await resolveOtpCharge('sms', 'IN')).toEqual({ chargeMinor: 20, currency: 'INR' })
+    // other country -> public WhatsApp card (AE 115)
+    expect(await resolveOtpCharge('whatsapp', 'AE')).toEqual({ chargeMinor: 115, currency: 'INR' })
     expect(await resolveOtpCharge('email', 'IN')).toEqual({ chargeMinor: 2, currency: 'INR' })
+  })
+
+  it('uses the public MSG91 card when no override exists (SMS = credits x credit price)', async () => {
+    // India 1 credit, US 6, Nigeria 260 — credit price 20 paise
+    await expect(resolveOtpCharge('sms', 'IN')).resolves.toEqual({
+      chargeMinor: 20,
+      currency: 'INR',
+    })
+    await expect(resolveOtpCharge('sms', 'us')).resolves.toEqual({
+      chargeMinor: 120,
+      currency: 'INR',
+    })
+    await expect(resolveOtpCharge('sms', 'NG')).resolves.toEqual({
+      chargeMinor: 5200,
+      currency: 'INR',
+    })
+    // WhatsApp authentication card: IN 12, PK 40
+    await expect(resolveOtpCharge('whatsapp', 'IN')).resolves.toEqual({
+      chargeMinor: 12,
+      currency: 'INR',
+    })
+    await expect(resolveOtpCharge('whatsapp', 'PK')).resolves.toEqual({
+      chargeMinor: 40,
+      currency: 'INR',
+    })
+  })
+
+  it('falls back to the flat default for countries off the card or unknown', async () => {
+    expect(publicRateMinor('sms', 'ZZ')).toBeNull()
+    await expect(resolveOtpCharge('sms', 'ZZ')).resolves.toEqual({
+      chargeMinor: 15,
+      currency: 'INR',
+    })
+    await expect(resolveOtpCharge('whatsapp', null)).resolves.toEqual({
+      chargeMinor: 25,
+      currency: 'INR',
+    })
   })
 
   it('builds UTC month ranges', () => {
@@ -119,7 +156,7 @@ describe('otpDeliveryAuditService', () => {
         purpose: 'set_security_password',
         means: 'whatsapp',
         status: 'success',
-        chargeMinor: 25,
+        chargeMinor: 12, // public WhatsApp card for IN
         chargeCurrency: 'INR',
         country: 'IN',
       }),
@@ -207,8 +244,8 @@ describe('otpDeliveryAuditService', () => {
         sms: { count: 1, chargeMinor: 15 },
         totalCount: 4,
         totalChargeMinor: 90,
-        // rate a send would cost today: IN WhatsApp override, SMS flat default
-        currentRates: { whatsapp: 40, sms: 15 },
+        // rate a send would cost today: IN WhatsApp override, SMS public card (1 x 20)
+        currentRates: { whatsapp: 40, sms: 20 },
       },
       {
         country: 'UNKNOWN',

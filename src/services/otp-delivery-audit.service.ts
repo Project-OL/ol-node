@@ -5,6 +5,10 @@ import type { OtpDeliveryAuditStatus, OtpDeliveryMeans } from '../models/otp-del
 import type { OtpPurpose } from '../models/types'
 import { otpDeliveryAuditRepository } from '../repositories/otpDeliveryAudit.repository'
 import { otpCostRateRepository, type OtpCostRateRow } from '../repositories/otpCostRate.repository'
+import {
+  SMS_CREDITS_PER_SMS_BY_COUNTRY,
+  WHATSAPP_AUTH_RATE_MINOR_BY_COUNTRY,
+} from '../config/otp-cost-rates.defaults'
 import type { OtpProviderName } from './providers/provider.types'
 import { rootLogger } from '../utils/rootLogger'
 import { utcMonthRange } from '../utils/utc-month-range'
@@ -27,6 +31,45 @@ export function otpDeliveryCostRates() {
     emailMinor: env.OTP_COST_EMAIL_MINOR,
     whatsappMinor: env.OTP_COST_WHATSAPP_MINOR,
     smsMinor: env.OTP_COST_SMS_MINOR,
+    smsCreditPriceMinor: env.OTP_SMS_CREDIT_PRICE_MINOR,
+  }
+}
+
+/**
+ * Built-in public per-country rate (MSG91 public cards, INR, excl. GST) — see
+ * `otp-cost-rates.defaults.ts`. Null when the country is not on the card, or when the
+ * tracked currency is not INR (the cards are INR; mixing would corrupt totals).
+ */
+export function publicRateMinor(
+  means: 'whatsapp' | 'sms',
+  country: string | null | undefined,
+): number | null {
+  if (!country) return null
+  if (otpDeliveryCostRates().currency !== 'INR') return null
+  const code = country.trim().toUpperCase()
+  if (means === 'whatsapp') return WHATSAPP_AUTH_RATE_MINOR_BY_COUNTRY[code] ?? null
+  const credits = SMS_CREDITS_PER_SMS_BY_COUNTRY[code]
+  if (credits == null) return null
+  return Math.round(credits * env.OTP_SMS_CREDIT_PRICE_MINOR)
+}
+
+/** Admin override → built-in public card → flat env default. */
+function rateFor(
+  map: CountryRateMap,
+  means: 'whatsapp' | 'sms',
+  country: string | null,
+): { rateMinor: number; currency: string; source: 'override' | 'public_card' | 'flat_default' } {
+  const rates = otpDeliveryCostRates()
+  if (country) {
+    const override = map.get(means)?.get(country)
+    if (override) return { ...override, source: 'override' }
+    const card = publicRateMinor(means, country)
+    if (card != null) return { rateMinor: card, currency: rates.currency, source: 'public_card' }
+  }
+  return {
+    rateMinor: means === 'whatsapp' ? rates.whatsappMinor : rates.smsMinor,
+    currency: rates.currency,
+    source: 'flat_default',
   }
 }
 
@@ -67,9 +110,8 @@ async function bustCountryRateCache() {
 
 /**
  * Resolve the charge for one delivery. WhatsApp/SMS pricing varies by destination
- * country (Meta conversation pricing, carrier termination rates), so a country-specific
- * `otp_cost_rates` override wins; falling back to the flat env default (`OTP_COST_*`)
- * when no override is configured for that country. Email stays flat — SES pricing does
+ * country, so: admin `otp_cost_rates` override → built-in public MSG91 card
+ * (`publicRateMinor`) → flat env default (`OTP_COST_*`, countries not on the card). Email stays flat — SES pricing does
  * not vary by recipient country in this integration.
  */
 export async function resolveOtpCharge(
@@ -81,16 +123,9 @@ export async function resolveOtpCharge(
   if (means === 'none') return { chargeMinor: 0, currency: rates.currency }
 
   const normalizedCountry = country?.trim().toUpperCase() || null
-  if (normalizedCountry) {
-    const map = await getCountryRateMap()
-    const override = map.get(means)?.get(normalizedCountry)
-    if (override) return { chargeMinor: override.rateMinor, currency: override.currency }
-  }
-
-  return {
-    chargeMinor: means === 'whatsapp' ? rates.whatsappMinor : rates.smsMinor,
-    currency: rates.currency,
-  }
+  const map = normalizedCountry ? await getCountryRateMap() : new Map()
+  const r = rateFor(map, means, normalizedCountry)
+  return { chargeMinor: r.rateMinor, currency: r.currency }
 }
 
 type MeansCostBucket = { count: number; chargeMinor: number }
@@ -250,6 +285,15 @@ export const otpDeliveryAuditService = {
         sms: rates.smsMinor,
         none: 0,
       },
+      smsCreditPriceMinor: rates.smsCreditPriceMinor,
+      publicRateCards: {
+        whatsapp: rates.currency === 'INR' ? WHATSAPP_AUTH_RATE_MINOR_BY_COUNTRY : {},
+        smsCreditsPerSms: rates.currency === 'INR' ? SMS_CREDITS_PER_SMS_BY_COUNTRY : {},
+        sources: {
+          whatsapp: 'https://msg91.com/pricing/whatsapp (Authentication rate, INR)',
+          sms: 'https://msg91.com/help/credits/credit-count-for-different-countries (credits x smsCreditPriceMinor)',
+        },
+      },
       countryRates: countryOverrides.map((row) => ({
         means: row.means,
         country: row.country,
@@ -257,7 +301,7 @@ export const otpDeliveryAuditService = {
         currency: row.currency,
         updatedAt: row.updatedAt.toISOString(),
       })),
-      note: 'Amounts are minor currency units (e.g. paise when currency is INR). Charged only on successful delivery. A countryRates entry overrides the flat rates.whatsapp/rates.sms default for that (means, country) — WhatsApp/SMS pricing varies by destination country; email stays flat.',
+      note: 'Amounts are minor currency units (e.g. paise when currency is INR), excl. GST. Charged only on successful delivery. Per (means, country): countryRates override → public MSG91 rate card (publicRateCards; SMS = credits x smsCreditPriceMinor) → flat rates.whatsapp/rates.sms for countries not on the card. Email stays flat.',
     }
   },
 
@@ -450,8 +494,7 @@ export const otpDeliveryAuditService = {
     const rateMap = await getCountryRateMap()
     const defaults = otpDeliveryCostRates()
     const currentRateFor = (means: 'whatsapp' | 'sms', country: string): number =>
-      rateMap.get(means)?.get(country)?.rateMinor ??
-      (means === 'whatsapp' ? defaults.whatsappMinor : defaults.smsMinor)
+      rateFor(rateMap, means, country.toUpperCase()).rateMinor
 
     const countries = [...map.values()]
       .map((entry) => ({

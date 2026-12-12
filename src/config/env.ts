@@ -400,6 +400,9 @@ const envSchema = z
     OTP_COST_EMAIL_MINOR: z.coerce.number().int().min(0).default(2),
     OTP_COST_WHATSAPP_MINOR: z.coerce.number().int().min(0).default(25),
     OTP_COST_SMS_MINOR: z.coerce.number().int().min(0).default(15),
+    /** Price of one MSG91 SMS credit (= one India SMS), minor units of OTP_COST_CURRENCY, excl. GST.
+     *  Per-country SMS cost = credits per SMS (public MSG91 table) x this. Default = public 16.5k-pack price. */
+    OTP_SMS_CREDIT_PRICE_MINOR: z.coerce.number().min(0).default(20),
 
     ALLOWED_ORIGINS: z
       .string()
