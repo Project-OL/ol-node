@@ -41,7 +41,8 @@ const SEEDS: TaskSeed[] = [
     order: 1,
     label: 'Invited host completes Face Verification',
     stageSize: 1n,
-    rewardPoints: 10_000n,
+    // 5,000 since 2026-12-13 (owner's production value; was 10,000)
+    rewardPoints: 5_000n,
   },
   {
     key: 'LIVE_14H',
@@ -113,7 +114,8 @@ const SEEDS: TaskSeed[] = [
     order: 9,
     label: "Invited host reaches 2M (2,000K) receiving (Doesn't include platform rewards)",
     stageSize: 2_000_000n,
-    rewardPoints: 35_000n,
+    // 40,000 since 2026-12-13 (owner's production value; was 35,000)
+    rewardPoints: 40_000n,
   },
   {
     key: 'RECEIVE_3M',

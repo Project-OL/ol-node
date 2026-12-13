@@ -24,8 +24,8 @@ describe('host invitation task table (spec PDF)', () => {
     expect(HOST_INVITATION_MAX_REWARD_POINTS).toBe(200_000n)
     const phase1 = HOST_INVITATION_TASKS.filter((t) => t.phase === 1)
     const phase2 = HOST_INVITATION_TASKS.filter((t) => t.phase === 2)
-    expect(phase1.reduce((s, t) => s + t.rewardPoints, 0n)).toBe(40_000n)
-    expect(phase2.reduce((s, t) => s + t.rewardPoints, 0n)).toBe(160_000n)
+    expect(phase1.reduce((s, t) => s + t.rewardPoints, 0n)).toBe(35_000n)
+    expect(phase2.reduce((s, t) => s + t.rewardPoints, 0n)).toBe(165_000n)
   })
 
   it('live stages are sequential: 14 h, then 60 h more, then 180 h more', () => {

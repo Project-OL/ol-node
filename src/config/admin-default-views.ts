@@ -10,7 +10,7 @@
  */
 export const DEFAULT_ADMIN_VIEWS: Record<string, string[]> = {
   LoginView: ['POST /admin/auth/login'],
-  HomeView: [],
+  HomeView: ['GET /admin/overview'],
   AboutView: [],
   UserListView: [
     'GET /admin/users/search',

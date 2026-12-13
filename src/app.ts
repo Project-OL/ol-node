@@ -61,6 +61,7 @@ import guardianRoutes from './routes/v1/guardian.routes'
 import { registerAdminAuthRoutes } from './routes/v1/admin-auth.routes'
 import otpDeliveryAdminRoutes from './routes/v1/otp-delivery-admin.routes'
 import gcpInfraAdminRoutes from './routes/v1/gcp-infra-admin.routes'
+import adminOverviewRoutes from './routes/v1/admin-overview.routes'
 import infraCapacityAdminRoutes from './routes/v1/infra-capacity-admin.routes'
 import trafficAdminRoutes from './routes/v1/traffic-admin.routes'
 import superHostRoutes from './routes/v1/super-host.routes'
@@ -302,6 +303,7 @@ export async function buildApp() {
       await registerAdminAuthRoutes(adminApp)
       await adminApp.register(otpDeliveryAdminRoutes)
       await adminApp.register(gcpInfraAdminRoutes)
+      await adminApp.register(adminOverviewRoutes)
       await adminApp.register(infraCapacityAdminRoutes)
       await adminApp.register(trafficAdminRoutes)
       await adminApp.register(systemSettingsAdminRoutes)
