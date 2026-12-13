@@ -17,9 +17,14 @@ const log = rootLogger.child({ module: 'gcp-usage-monitor' })
  * "utilization since last hourly check" semantics we want for this monitor.
  */
 let eventLoopMonitor: EventLoopDelayMonitor | null = null
+/**
+ * The histogram records the time between timer ticks, i.e. resolution + real delay, so an
+ * idle loop reads ~20 ms. Subtract the resolution to get the actual lag.
+ */
+const ELD_RESOLUTION_MS = 20
 function getEventLoopMonitor(): EventLoopDelayMonitor {
   if (!eventLoopMonitor) {
-    eventLoopMonitor = monitorEventLoopDelay({ resolution: 20 })
+    eventLoopMonitor = monitorEventLoopDelay({ resolution: ELD_RESOLUTION_MS })
     eventLoopMonitor.enable()
   }
   return eventLoopMonitor
@@ -34,6 +39,11 @@ function errorMessage(err: unknown): string {
 
 function nsToMs(ns: number): number {
   return Math.round((ns / 1e6) * 100) / 100
+}
+
+/** Histogram value (ns, includes the sampling interval) → real event-loop lag in ms. */
+export function lagFromHistogramMs(ns: number): number {
+  return Math.max(0, Math.round((nsToMs(ns) - ELD_RESOLUTION_MS) * 100) / 100)
 }
 
 /**
@@ -116,8 +126,8 @@ export function collectVmMetrics(): MetricResult | FetchError {
     }
 
     const monitor = getEventLoopMonitor()
-    const eventLoopLagMs = nsToMs(monitor.mean || 0)
-    const eventLoopLagP99Ms = nsToMs(monitor.percentile(99) || 0)
+    const eventLoopLagMs = lagFromHistogramMs(monitor.mean || 0)
+    const eventLoopLagP99Ms = lagFromHistogramMs(monitor.percentile(99) || 0)
     monitor.reset()
 
     return {

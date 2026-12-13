@@ -146,7 +146,114 @@ async function buildCostByService(year: number, month: number, from: Date, to: D
   }
 }
 
+export type ResourceCostType =
+  | 'COMPUTE_VM'
+  | 'CLOUD_SQL'
+  | 'MEMORYSTORE_REDIS'
+  | 'LOAD_BALANCER'
+  | 'CLOUD_NAT'
+  | 'GCS_BUCKET'
+
+/**
+ * Billing-export lines → resource type. The standard export has no per-resource names, so
+ * this is by service/SKU: COMPUTE_VM covers every VM (incl. disks and VM egress), and the
+ * Networking service is split into the load balancer (forwarding rules / LB SKUs) and NAT.
+ * Tax lines are excluded (they are not a resource's cost).
+ */
+const RESOURCE_TYPE_SQL = `
+  CASE
+    WHEN service.description = 'Compute Engine' THEN 'COMPUTE_VM'
+    WHEN service.description = 'Cloud SQL' THEN 'CLOUD_SQL'
+    WHEN service.description = 'Cloud Memorystore for Redis' THEN 'MEMORYSTORE_REDIS'
+    WHEN service.description = 'Cloud Storage' THEN 'GCS_BUCKET'
+    WHEN service.description = 'Networking' AND LOWER(sku.description) LIKE '%nat%' THEN 'CLOUD_NAT'
+    WHEN service.description = 'Networking' AND (LOWER(sku.description) LIKE '%load balanc%'
+      OR LOWER(sku.description) LIKE '%forwarding rule%') THEN 'LOAD_BALANCER'
+    ELSE NULL
+  END`
+
+export type ActualCostByType = {
+  fetchedAt: string
+  currency: string
+  lastMonth: { invoiceMonth: string; byType: Partial<Record<ResourceCostType, number>> }
+  monthToDate: { invoiceMonth: string; byType: Partial<Record<ResourceCostType, number>> }
+  error?: string
+}
+
+function invoiceMonthOf(d: Date): string {
+  return `${d.getUTCFullYear()}${String(d.getUTCMonth() + 1).padStart(2, '0')}`
+}
+
+async function fetchActualCostByType(now: Date): Promise<ActualCostByType> {
+  const current = invoiceMonthOf(now)
+  const prev = invoiceMonthOf(new Date(Date.UTC(now.getUTCFullYear(), now.getUTCMonth() - 1, 1)))
+  const empty: ActualCostByType = {
+    fetchedAt: now.toISOString(),
+    currency: 'USD',
+    lastMonth: { invoiceMonth: prev, byType: {} },
+    monthToDate: { invoiceMonth: current, byType: {} },
+  }
+  if (!isGcpInfraMonitorConfigured() || !env.GCP_BILLING_BQ_DATASET) {
+    return { ...empty, error: 'GCP billing export not configured' }
+  }
+  try {
+    const bigquery = getBigQueryClient()
+    const tableRef = await resolveBillingTableRef()
+    const query = `
+      SELECT invoice.month AS invoiceMonth, ${RESOURCE_TYPE_SQL} AS resourceType, currency,
+        SUM(cost) + SUM(IFNULL((SELECT SUM(c.amount) FROM UNNEST(credits) c), 0)) AS net
+      FROM ${tableRef}
+      WHERE invoice.month IN (@prev, @current) AND cost_type != 'tax'
+      GROUP BY invoiceMonth, resourceType, currency
+    `
+    const [rows] = await bigquery.query({ query, params: { prev, current } })
+    const result = empty
+    for (const r of rows as Array<{
+      invoiceMonth: string
+      resourceType: ResourceCostType | null
+      currency: string
+      net: number
+    }>) {
+      if (!r.resourceType) continue
+      result.currency = r.currency ?? result.currency
+      const bucket = r.invoiceMonth === current ? result.monthToDate : result.lastMonth
+      bucket.byType[r.resourceType] = Math.round(Number(r.net ?? 0) * 100) / 100
+    }
+    return result
+  } catch (err) {
+    log.error({ err }, 'GCP billing export per-type query failed')
+    return { ...empty, error: `Billing export query failed: ${errorMessage(err)}` }
+  }
+}
+
 export const gcpBillingCostService = {
+  /**
+   * Real net cost per resource type for the last invoice month and month-to-date (billing
+   * account currency). Replaces the hand-typed `estimatedMonthlyCostUsd` on the resources
+   * table. Cached like cost-by-service.
+   */
+  async getActualCostByResourceType(params: { forceRefresh?: boolean } = {}) {
+    const now = new Date()
+    const key = RedisKeys.gcpCostByResourceType(invoiceMonthOf(now))
+    if (!params.forceRefresh) {
+      try {
+        const hit = await redisClient.get(key)
+        if (hit) return JSON.parse(hit) as ActualCostByType
+      } catch {
+        /* miss */
+      }
+    }
+    const result = await fetchActualCostByType(now)
+    if (!result.error) {
+      try {
+        await redisClient.setex(key, GCP_COST_BY_SERVICE_TTL, JSON.stringify(result))
+      } catch {
+        /* ignore */
+      }
+    }
+    return result
+  },
+
   /**
    * GCP Billing Export (BigQuery) spend by service for a UTC calendar month. Cached
    * (`GCP_COST_BY_SERVICE_TTL`) — same rationale as the AWS Cost Explorer side: this is

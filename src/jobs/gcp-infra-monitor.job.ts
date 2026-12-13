@@ -49,6 +49,13 @@ async function collectForResource(resource: GcpResourceConfig) {
   }
 }
 
+/** Types with a usage collector. Others are cost-only: no hourly snapshot (it was always an error row). */
+const COLLECTED_TYPES: ReadonlySet<GcpResourceType> = new Set([
+  'COMPUTE_VM',
+  'CLOUD_SQL',
+  'MEMORYSTORE_REDIS',
+])
+
 /** Every active SUPER_ADMIN plus GCP_INFRA_ALERT_EXTRA_EMAILS (INF-22), deduplicated, lower-cased. */
 export function infraAlertRecipients(superAdminEmails: string[], extra: string[]): string[] {
   return [
@@ -208,6 +215,7 @@ export async function runGcpInfraMonitorJob(): Promise<void> {
   const resources = await prisma.gcpResourceConfig.findMany({ where: { isActive: true } })
 
   for (const resource of resources) {
+    if (!COLLECTED_TYPES.has(resource.resourceType)) continue
     try {
       const metrics = await collectForResource(resource)
       await prisma.gcpUsageSnapshot.create({

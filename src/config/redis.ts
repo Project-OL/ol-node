@@ -132,6 +132,8 @@ export const RedisKeys = {
   // v2: net of credits, invoice-month based (old cached shape was gross by UTC window)
   gcpCostByService: (year: number, month: number) =>
     `gcp-infra-cost:by-service:v2:${year}-${month}`,
+  /** Real net cost per resource type (last invoice month + MTD), keyed by current invoice month. */
+  gcpCostByResourceType: (invoiceMonth: string) => `gcp-infra-cost:by-type:${invoiceMonth}`,
   /** LIVE-63: cached LiveKit VPS bandwidth summary for the admin GCP page (TTL 5 min). */
   livekitBandwidth: () => 'gcp-infra:livekit-bandwidth:v1',
   /** Per-user social endpoint rate limit. */
