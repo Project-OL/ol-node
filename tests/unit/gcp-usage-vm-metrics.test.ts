@@ -1,5 +1,8 @@
 import { describe, it, expect } from 'vitest'
-import { parseMemUsedPctFromMeminfo } from '../../src/services/gcp-usage-monitor.service'
+import {
+  lagFromHistogramMs,
+  parseMemUsedPctFromMeminfo,
+} from '../../src/services/gcp-usage-monitor.service'
 
 describe('parseMemUsedPctFromMeminfo', () => {
   it('uses MemAvailable (page cache counts as available), not MemFree', () => {
@@ -16,5 +19,13 @@ describe('parseMemUsedPctFromMeminfo', () => {
 
   it('returns null when MemAvailable is missing', () => {
     expect(parseMemUsedPctFromMeminfo('MemTotal: 8000000 kB\nMemFree: 1 kB')).toBeNull()
+  })
+})
+
+describe('lagFromHistogramMs', () => {
+  it('subtracts the 20 ms sampling interval (idle loop reads ~20 ms raw)', () => {
+    expect(lagFromHistogramMs(20.28e6)).toBeCloseTo(0.28, 2)
+    expect(lagFromHistogramMs(145e6)).toBeCloseTo(125, 2)
+    expect(lagFromHistogramMs(19e6)).toBe(0)
   })
 })

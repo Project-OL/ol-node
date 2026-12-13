@@ -2,6 +2,7 @@ import { Prisma } from '@prisma/client'
 import { prisma } from '../config/database'
 import type { GcpResourceConfigUpdate } from '../models/gcp-infra-admin.schemas'
 import type { ThresholdConfig } from './gcp-usage-monitor.service'
+import { gcpBillingCostService, type ResourceCostType } from './gcp-billing-cost.service'
 
 const RANGE_TO_MS: Record<'24h' | '7d' | '30d', number> = {
   '24h': 24 * 60 * 60 * 1000,
@@ -38,6 +39,11 @@ export const gcpInfraAdminService = {
       where: { isActive: true },
       orderBy: { displayName: 'asc' },
     })
+    const cost = await gcpBillingCostService.getActualCostByResourceType()
+    const countByType = new Map<string, number>()
+    for (const r of resources) {
+      countByType.set(r.resourceType, (countByType.get(r.resourceType) ?? 0) + 1)
+    }
     return Promise.all(
       resources.map(async (resource) => {
         const latest = await prisma.gcpUsageSnapshot.findFirst({
@@ -62,6 +68,22 @@ export const gcpInfraAdminService = {
           latestUsage: metrics,
           latestCapturedAt: latest?.capturedAt?.toISOString() ?? null,
           headroomFor2x: computeHeadroomFor2x(metrics, thresholds),
+          /**
+           * Real billed net cost (billing export, by service/SKU) for this resource's TYPE,
+           * in the billing currency. `sharedWithTypeCount` > 1 → several configured resources
+           * of the same type share the figure. COMPUTE_VM covers every VM in the project.
+           */
+          actualCost: cost.error
+            ? null
+            : {
+                currency: cost.currency,
+                lastMonth: cost.lastMonth.byType[resource.resourceType as ResourceCostType] ?? 0,
+                lastInvoiceMonth: cost.lastMonth.invoiceMonth,
+                monthToDate:
+                  cost.monthToDate.byType[resource.resourceType as ResourceCostType] ?? 0,
+                invoiceMonth: cost.monthToDate.invoiceMonth,
+                sharedWithTypeCount: countByType.get(resource.resourceType) ?? 1,
+              },
         }
       }),
     )
