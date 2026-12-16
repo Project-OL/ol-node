@@ -1582,6 +1582,9 @@ model HostInvitationConfig {
   /// Admin reward overrides: { "<task key>": "<points>" }. Null / missing key = code default
   /// (src/config/host-invitation.ts). Applies to payouts made after it is saved.
   taskRewards         Json?   @map("task_rewards")
+  /// What the app's invitee table "Earning" column shows: INVITEE_RECEIVED (the invitee's own
+  /// receiving since signup) or INVITER_REWARD (points paid to the inviter for that invitee).
+  appEarningsColumn   String  @default("INVITEE_RECEIVED") @map("app_earnings_column")
 
   updatedAt        DateTime @updatedAt @map("updated_at")
   updatedByAdminId String?  @map("updated_by_admin_id")

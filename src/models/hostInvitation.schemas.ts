@@ -29,9 +29,15 @@ const RewardPointsSchema = z
  * PUT /admin/system-settings/host-invitation. `taskRewards` (optional) = { "<task key>": points };
  * keys left out keep their current value. Unknown task keys are rejected.
  */
+/** What the app's invitee table "Earning" column (`earnings`) shows. */
+export const HOST_INVITATION_APP_EARNINGS_COLUMNS = ['INVITEE_RECEIVED', 'INVITER_REWARD'] as const
+export type HostInvitationAppEarningsColumn = (typeof HOST_INVITATION_APP_EARNINGS_COLUMNS)[number]
+
 export const HostInvitationConfigUpdateSchema = z.object({
   enabled: z.boolean(),
   liveDailyCapMinutes: z.number().int().min(1).max(1440),
+  /** Optional: left out keeps the current value. */
+  appEarningsColumn: z.enum(HOST_INVITATION_APP_EARNINGS_COLUMNS).optional(),
   taskRewards: z
     .record(z.string(), RewardPointsSchema)
     .refine((r) => Object.keys(r).every((k) => HOST_INVITATION_TASK_KEYS.includes(k)), {
