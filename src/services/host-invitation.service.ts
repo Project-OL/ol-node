@@ -24,7 +24,11 @@ import {
   markHostInvitationPending,
 } from '../queues/host-invitation.queue'
 import { hostInvitationRepository } from '../repositories/hostInvitation.repository'
-import { hostInvitationConfigService, tasksForConfig } from './hostInvitationConfig.service'
+import {
+  hostInvitationConfigService,
+  tasksForConfig,
+  type HostInvitationConfigDto,
+} from './hostInvitationConfig.service'
 import { parseStableDeviceId, stableDeviceService } from './stableDevice.service'
 import { buildUserDisplayName } from '../utils/user-display'
 import { rootLogger } from '../utils/rootLogger'
@@ -157,7 +161,11 @@ export type InviteeView = {
 async function listInvitees(
   inviterUserId: string,
   query: ListQuery,
-): Promise<{ items: InviteeView[]; nextCursor: string | null }> {
+): Promise<{
+  items: InviteeView[]
+  nextCursor: string | null
+  config: HostInvitationConfigDto
+}> {
   const sort = query.sort ?? 'recent'
   const rows = await hostInvitationRepository.listByInviter(inviterUserId, {
     limit: query.limit,
@@ -221,6 +229,7 @@ async function listInvitees(
   return {
     items,
     nextCursor: rows.length > query.limit && last ? encodeCursor(sort, last) : null,
+    config,
   }
 }
 
@@ -376,8 +385,14 @@ export const hostInvitationService = {
   /** GET /invitation/invitees: the inviter's list (device / admin fields left out). */
   async listMyInvitees(userId: string, query: ListQuery) {
     const page = await listInvitees(userId, query)
+    // The app shows `earnings` as its "Earning" column. The admin switch can make that column
+    // the inviter's reward from this invitee instead (same field and type, no app change).
+    // Admin views keep the invitee's own receiving; `pointsCredited` is unchanged here.
+    const inviterReward = page.config.appEarningsColumn === 'INVITER_REWARD'
     return {
-      items: page.items.map(({ statusReason: _r, ...rest }) => rest),
+      items: page.items.map(({ statusReason: _r, ...rest }) =>
+        inviterReward ? { ...rest, earnings: rest.pointsCredited } : rest,
+      ),
       nextCursor: page.nextCursor,
     }
   },

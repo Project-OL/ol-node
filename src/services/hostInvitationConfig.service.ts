@@ -8,7 +8,10 @@ import {
   totalRewardPoints,
   type HostInvitationTask,
 } from '../config/host-invitation'
-import type { HostInvitationConfigUpdateInput } from '../models/hostInvitation.schemas'
+import type {
+  HostInvitationAppEarningsColumn,
+  HostInvitationConfigUpdateInput,
+} from '../models/hostInvitation.schemas'
 
 export type HostInvitationConfigDto = {
   enabled: boolean
@@ -19,7 +22,17 @@ export type HostInvitationConfigDto = {
   defaultTaskRewards: Record<string, string>
   /** Sum of `taskRewards`: the most one invitee can earn the inviter now. */
   maxRewardPointsPerInvite: string
+  /**
+   * What the app's invitee table "Earning" column (GET /invitation/invitees `earnings`) shows:
+   * INVITEE_RECEIVED = the invitee's own receiving since signup, INVITER_REWARD = points paid
+   * to the inviter for that invitee. Admin views always get the invitee's receiving.
+   */
+  appEarningsColumn: HostInvitationAppEarningsColumn
   updatedAt: string
+}
+
+function parseAppEarningsColumn(v: unknown): HostInvitationAppEarningsColumn {
+  return v === 'INVITER_REWARD' ? 'INVITER_REWARD' : 'INVITEE_RECEIVED'
 }
 
 const DEFAULT_REWARDS: Record<string, string> = Object.fromEntries(
@@ -42,6 +55,7 @@ function toDto(row: {
   enabled: boolean
   liveDailyCapMinutes: number
   taskRewards: Prisma.JsonValue | null
+  appEarningsColumn: string
   updatedAt: Date
 }): HostInvitationConfigDto {
   const tasks = tasksWithRewards(parseOverrides(row.taskRewards))
@@ -51,6 +65,7 @@ function toDto(row: {
     taskRewards: Object.fromEntries(tasks.map((t) => [t.key, t.rewardPoints.toString()])),
     defaultTaskRewards: DEFAULT_REWARDS,
     maxRewardPointsPerInvite: totalRewardPoints(tasks).toString(),
+    appEarningsColumn: parseAppEarningsColumn(row.appEarningsColumn),
     updatedAt: row.updatedAt.toISOString(),
   }
 }
@@ -97,7 +112,13 @@ export const hostInvitationConfigService = {
       if (hit) {
         const parsed = JSON.parse(hit) as Partial<HostInvitationConfigDto>
         // A cache entry written before task rewards existed is treated as a miss.
-        if (parsed.taskRewards) return parsed as HostInvitationConfigDto
+        if (parsed.taskRewards) {
+          // Entries cached before the column switch existed read as the original meaning.
+          return {
+            ...(parsed as HostInvitationConfigDto),
+            appEarningsColumn: parseAppEarningsColumn(parsed.appEarningsColumn),
+          }
+        }
       }
     } catch {
       /* miss */
@@ -132,6 +153,7 @@ export const hostInvitationConfigService = {
       data: {
         enabled: input.enabled,
         liveDailyCapMinutes: input.liveDailyCapMinutes,
+        ...(input.appEarningsColumn ? { appEarningsColumn: input.appEarningsColumn } : {}),
         ...(taskRewards !== undefined ? { taskRewards } : {}),
         updatedByAdminId: adminUserId,
       },
